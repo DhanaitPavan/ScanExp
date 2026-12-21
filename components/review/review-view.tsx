@@ -3,16 +3,26 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { ArrowLeft, CircleCheck, CircleHelp, Loader2, Pencil, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, CircleCheck, CircleHelp, Loader2, Pencil, Search, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
-import type { Category, ParsedIngredient, TextRegion } from '@/lib/api/types'
+import { mutate } from 'swr'
+import type { Category, IngredientMatchType, IngredientRole, ParsedIngredient, TextRegion } from '@/lib/api/types'
 import { CATEGORIES, CATEGORY_META } from '@/lib/constants'
-import { isSampleMode, useScan } from '@/lib/data/hooks'
-import { confirmScanIngredients, startAnalysis, updateRegionText, updateScanCategory } from '@/lib/api/services'
+import { useScan } from '@/lib/data/hooks'
+import {
+  confirmScanIngredients,
+  getScanImagePreviewUrl,
+  searchIngredients,
+  startAnalysis,
+  submitManualText,
+  updateRegionText,
+  updateScanCategory,
+} from '@/lib/api/services'
 import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/shared/page-header'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -31,6 +41,28 @@ const REGION_LABELS: Record<TextRegion['regionType'], string> = {
 
 const LOW_CONFIDENCE = 0.8
 const UNKNOWN = '__unknown__'
+
+const ROLE_GROUP_ORDER: { role: IngredientRole; label: string }[] = [
+  { role: 'active', label: 'Active ingredients' },
+  { role: 'inactive', label: 'Inactive ingredients' },
+  { role: 'nutrient', label: 'Nutrients' },
+  { role: 'food_additive', label: 'Food additives' },
+  { role: 'warning', label: 'Warnings & precautions' },
+  { role: 'other', label: 'Other content' },
+]
+
+const MATCH_TYPE_LABELS: Record<IngredientMatchType, string> = {
+  exact_common: 'Common name',
+  exact_scientific: 'Scientific name',
+  exact_chemical: 'Chemical name',
+  exact_synonym: 'Synonym',
+  exact_abbreviation: 'Abbreviation',
+  exact_identifier: 'Identifier',
+  fuzzy_candidate: 'Similar name (confirm)',
+  ambiguous_alias: 'Ambiguous term',
+  user_confirmed: 'Confirmed by you',
+  none: 'Unmatched',
+}
 
 const categoryItems = CATEGORIES.map((c) => ({ value: c, label: CATEGORY_META[c].label }))
 
@@ -54,36 +86,39 @@ export function ReviewView({ scanId }: { scanId: string }) {
   }
 
   const activeCategory = category ?? scan.category
-  const needsDecision = scan.ingredients.filter((i) => i.status !== 'resolved')
+  const needsDecision = scan.ingredients.filter((i) => i.status !== 'resolved' && i.role !== 'warning')
   const undecided = needsDecision.filter((i) => !choices[i.itemId])
 
   async function handleCategoryChange(next: Category) {
     setCategory(next)
-    if (!isSampleMode) {
-      try {
-        await updateScanCategory(scanId, next)
-      } catch {
-        toast.error('Could not update the category.')
-      }
+    try {
+      await updateScanCategory(scanId, next)
+      await mutate(['scan', scanId])
+      setChoices({})
+      toast.success(`Re-identified items using ${CATEGORY_META[next].short} rules.`)
+    } catch {
+      toast.error('Could not update the category.')
     }
   }
 
   async function handleAnalyse() {
     setSubmitting(true)
     try {
-      if (!isSampleMode) {
-        await confirmScanIngredients(
-          scanId,
-          needsDecision.map((i) =>
-            choices[i.itemId] === UNKNOWN
-              ? { itemId: i.itemId, status: 'unknown' as const }
-              : { itemId: i.itemId, canonicalId: choices[i.itemId] },
-          ),
-        )
-        await startAnalysis(scanId, 'full')
-      } else {
-        await new Promise((r) => setTimeout(r, 900))
-      }
+      await confirmScanIngredients(
+        scanId,
+        needsDecision.map((i) => {
+          const picked = choices[i.itemId]
+          return !picked || picked === UNKNOWN
+            ? { itemId: i.itemId, status: 'unknown' as const }
+            : { itemId: i.itemId, canonicalId: picked }
+        }),
+      )
+      await startAnalysis(scanId, 'full')
+      await Promise.all([
+        mutate(['scan', scanId]),
+        mutate(['report', scanId]),
+        mutate((key) => Array.isArray(key) && (key[0] === 'scans' || key[0] === 'scans-page' || key[0] === 'stats')),
+      ])
       router.push(`/scans/${scanId}/report`)
     } catch {
       setSubmitting(false)
@@ -113,31 +148,95 @@ export function ReviewView({ scanId }: { scanId: string }) {
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-5">
-              {scan.regions.map((region) => (
-                <RegionBlock key={region.id} scanId={scanId} region={region} />
-              ))}
+              {scan.images.some((img) => img.qualityFlags.length > 0) ? (
+                <div className="flex flex-col gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3">
+                  <p className="text-xs font-medium text-warning-foreground">Image quality & processing notes</p>
+                  <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+                    {scan.images
+                      .filter((img) => img.qualityFlags.length > 0)
+                      .map((img) => (
+                        <li key={img.id}>
+                          Photo {img.pageNo}: {img.qualityFlags.map((f) => f.replaceAll('_', ' ')).join(', ')}
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {scan.images.length > 0 ? (
+                <ul className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                  {scan.images.map((img) => (
+                    <li key={img.id} className="overflow-hidden rounded-lg border border-border bg-muted">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- authenticated private preview endpoint */}
+                      <img
+                        src={getScanImagePreviewUrl(scanId, img.id)}
+                        crossOrigin="use-credentials"
+                        alt={`Uploaded label photo ${img.pageNo}`}
+                        className="aspect-[3/4] size-full object-cover"
+                      />
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {scan.regions.length > 0 ? (
+                scan.regions.map((region) => (
+                  <RegionBlock key={region.id} scanId={scanId} region={region} />
+                ))
+              ) : (
+                <ManualFallbackBlock scanId={scanId} />
+              )}
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader>
-              <CardTitle>Ingredients in label order</CardTitle>
+              <CardTitle>Ingredients & extracted items</CardTitle>
               <CardDescription>
                 {scan.ingredients.length - needsDecision.length} matched automatically · {needsDecision.length} need
-                your decision
+                your decision · separated using {CATEGORY_META[activeCategory].short} rules
               </CardDescription>
             </CardHeader>
             <CardContent className="px-0">
-              <ol className="flex flex-col divide-y divide-border border-y border-border">
-                {scan.ingredients.map((ingredient) => (
-                  <IngredientRow
-                    key={ingredient.itemId}
-                    ingredient={ingredient}
-                    choice={choices[ingredient.itemId]}
-                    onChoose={(value) => setChoices((prev) => ({ ...prev, [ingredient.itemId]: value }))}
-                  />
-                ))}
-              </ol>
+              {scan.ingredients.some((i) => i.role) ? (
+                <div className="flex flex-col gap-5">
+                  {ROLE_GROUP_ORDER.map(({ role, label }) => {
+                    const groupItems = scan.ingredients.filter((i) => (i.role ?? 'other') === role)
+                    if (groupItems.length === 0) return null
+                    return (
+                      <section key={role} aria-label={label} className="flex flex-col gap-2">
+                        <h3 className="flex items-center justify-between px-6 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                          <span>{label}</span>
+                          <span className="font-mono tabular-nums">{groupItems.length}</span>
+                        </h3>
+                        <ol className="flex flex-col divide-y divide-border border-y border-border">
+                          {groupItems.map((ingredient) => (
+                            <IngredientRow
+                              key={ingredient.itemId}
+                              category={activeCategory}
+                              ingredient={ingredient}
+                              choice={choices[ingredient.itemId]}
+                              onChoose={(value) => setChoices((prev) => ({ ...prev, [ingredient.itemId]: value }))}
+                            />
+                          ))}
+                        </ol>
+                      </section>
+                    )
+                  })}
+                </div>
+              ) : (
+                <ol className="flex flex-col divide-y divide-border border-y border-border">
+                  {scan.ingredients.map((ingredient) => (
+                    <IngredientRow
+                      key={ingredient.itemId}
+                      category={activeCategory}
+                      ingredient={ingredient}
+                      choice={choices[ingredient.itemId]}
+                      onChoose={(value) => setChoices((prev) => ({ ...prev, [ingredient.itemId]: value }))}
+                    />
+                  ))}
+                </ol>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -203,6 +302,53 @@ export function ReviewView({ scanId }: { scanId: string }) {
   )
 }
 
+function ManualFallbackBlock({ scanId }: { scanId: string }) {
+  const [text, setText] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function saveManual() {
+    if (text.trim().length < 3) return
+    setSaving(true)
+    try {
+      await submitManualText(scanId, text.trim(), 'ingredients')
+      await mutate(['scan', scanId])
+      setText('')
+      toast.success('Label text saved and ingredients parsed.')
+    } catch {
+      toast.error('Could not save the label text.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-dashed border-border p-4">
+      <div className="flex items-start gap-2">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning-foreground" aria-hidden="true" />
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          No readable text was extracted from the uploaded photos. ScanExp never invents missing text — retake clearer
+          photos or paste the ingredient list below.
+        </p>
+      </div>
+      <Label htmlFor="manual-fallback-text" className="sr-only">
+        Enter ingredient text manually
+      </Label>
+      <Textarea
+        id="manual-fallback-text"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={4}
+        placeholder="Ingredients: Water, Glycerin, ..."
+        className="font-mono text-sm"
+      />
+      <Button size="sm" className="self-start" onClick={saveManual} disabled={saving || text.trim().length < 3}>
+        {saving ? <Loader2 className="animate-spin" data-icon="inline-start" /> : null}
+        Add label text
+      </Button>
+    </div>
+  )
+}
+
 function RegionBlock({ scanId, region }: { scanId: string; region: TextRegion }) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(region.text)
@@ -210,13 +356,12 @@ function RegionBlock({ scanId, region }: { scanId: string; region: TextRegion })
   const lowCount = region.words.filter((w) => w.confidence < LOW_CONFIDENCE).length
 
   async function save() {
-    if (!isSampleMode) {
-      try {
-        await updateRegionText(scanId, region.id, text)
-      } catch {
-        toast.error('Could not save the correction.')
-        return
-      }
+    try {
+      await updateRegionText(scanId, region.id, text)
+      await mutate(['scan', scanId])
+    } catch {
+      toast.error('Could not save the correction.')
+      return
     }
     setSaved(text)
     setEditing(false)
@@ -299,37 +444,85 @@ function RegionBlock({ scanId, region }: { scanId: string; region: TextRegion })
 }
 
 function IngredientRow({
+  category,
   ingredient,
   choice,
   onChoose,
 }: {
+  category: Category
   ingredient: ParsedIngredient
   choice?: string
   onChoose: (value: string) => void
 }) {
-  const needsDecision = ingredient.status !== 'resolved'
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<{ canonicalId: string; name: string; synonyms: string[] }[]>([])
+  const [searching, setSearching] = useState(false)
+  const needsDecision = ingredient.status !== 'resolved' && ingredient.role !== 'warning'
+  const idEntries = Object.entries(ingredient.identifiers ?? {}).filter(([, v]) => Boolean(v))
+
+  async function runSearch() {
+    const q = query.trim()
+    if (!q) return
+    setSearching(true)
+    try {
+      const res = await searchIngredients(q, category)
+      setResults(res.items)
+    } catch {
+      toast.error('Could not search ingredients.')
+    } finally {
+      setSearching(false)
+    }
+  }
+
   return (
     <li className={cn('flex flex-col gap-3 px-6 py-3', needsDecision && !choice && 'bg-warning/10')}>
-      <div className="flex items-center gap-3">
-        <span className="w-5 shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{ingredient.position}</span>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-sm font-medium">
-            {ingredient.canonicalName ?? ingredient.rawText}
-          </span>
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 w-5 shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+          {ingredient.position}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-sm font-medium">
+              {ingredient.canonicalName ?? ingredient.rawText}
+            </span>
+            {ingredient.statedAmount ? (
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-primary">
+                {ingredient.statedAmount}
+              </span>
+            ) : null}
+            {ingredient.matchType && ingredient.matchType !== 'none' ? (
+              <span className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                {MATCH_TYPE_LABELS[ingredient.matchType]}
+              </span>
+            ) : null}
+          </div>
           <span className="truncate font-mono text-xs text-muted-foreground">
             read as &ldquo;{ingredient.rawText}&rdquo; · {Math.round(ingredient.confidence * 100)}% match
           </span>
+          {idEntries.length > 0 ? (
+            <span className="flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+              {idEntries.map(([k, v]) => (
+                <span key={k}>
+                  {k === 'eNumber' ? 'E' : k.toUpperCase()}: {v}
+                </span>
+              ))}
+            </span>
+          ) : null}
         </div>
         {ingredient.status === 'resolved' ? (
-          <CircleCheck className="size-4 shrink-0 text-primary" aria-label="Matched" />
+          <CircleCheck className="mt-0.5 size-4 shrink-0 text-primary" aria-label="Matched" />
         ) : (
-          <CircleHelp className="size-4 shrink-0 text-warning-foreground" aria-label="Needs decision" />
+          <CircleHelp className="mt-0.5 size-4 shrink-0 text-warning-foreground" aria-label="Needs decision" />
         )}
       </div>
       {needsDecision ? (
         <fieldset className="flex flex-col gap-2 pl-8">
-          <legend className="mb-2 text-xs text-muted-foreground">
-            {ingredient.status === 'uncertain' ? 'Which ingredient is this?' : 'No confident match. Pick one or mark unknown:'}
+          <legend className="mb-1 text-xs text-muted-foreground">
+            {ingredient.ambiguityReason ??
+              (ingredient.status === 'uncertain'
+                ? 'Which ingredient is this?'
+                : 'No confident match. Pick one, search, or mark unknown:')}
           </legend>
           <div className="flex flex-wrap gap-2">
             {ingredient.candidates.map((candidate) => (
@@ -342,10 +535,50 @@ function IngredientRow({
                 <span className="font-mono text-[11px] opacity-70">{Math.round(candidate.score * 100)}%</span>
               </ChoiceChip>
             ))}
+            {results
+              .filter((r) => !ingredient.candidates.some((c) => c.canonicalId === r.canonicalId))
+              .map((r) => (
+                <ChoiceChip
+                  key={r.canonicalId}
+                  selected={choice === r.canonicalId}
+                  onClick={() => onChoose(r.canonicalId)}
+                >
+                  {r.name}
+                </ChoiceChip>
+              ))}
             <ChoiceChip selected={choice === UNKNOWN} onClick={() => onChoose(UNKNOWN)}>
               Mark as unknown
             </ChoiceChip>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 rounded-full px-2.5 text-xs"
+              onClick={() => setSearchOpen((v) => !v)}
+            >
+              <Search className="size-3.5" data-icon="inline-start" aria-hidden="true" />
+              Search
+            </Button>
           </div>
+          {searchOpen ? (
+            <div className="mt-1 flex max-w-sm items-center gap-2">
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void runSearch()
+                  }
+                }}
+                placeholder="Search common, chemical, CAS or E-number"
+                className="h-8 text-xs"
+              />
+              <Button type="button" size="sm" variant="outline" className="h-8" onClick={runSearch} disabled={searching}>
+                {searching ? <Loader2 className="size-3.5 animate-spin" /> : 'Find'}
+              </Button>
+            </div>
+          ) : null}
         </fieldset>
       ) : null}
     </li>

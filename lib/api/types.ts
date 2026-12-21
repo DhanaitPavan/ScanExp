@@ -67,6 +67,20 @@ export interface IngredientCandidate {
 
 export type ResolutionStatus = 'resolved' | 'uncertain' | 'unresolved' | 'unknown'
 
+export type IngredientRole = 'active' | 'inactive' | 'nutrient' | 'food_additive' | 'warning' | 'other'
+
+export type IngredientMatchType =
+  | 'exact_common'
+  | 'exact_scientific'
+  | 'exact_chemical'
+  | 'exact_synonym'
+  | 'exact_abbreviation'
+  | 'exact_identifier'
+  | 'fuzzy_candidate'
+  | 'ambiguous_alias'
+  | 'user_confirmed'
+  | 'none'
+
 export interface ParsedIngredient {
   itemId: string
   position: number
@@ -75,7 +89,30 @@ export interface ParsedIngredient {
   canonicalName: string | null
   confidence: number
   status: ResolutionStatus
+  role?: IngredientRole
+  matchType?: IngredientMatchType
+  matchedTerm?: string | null
+  statedAmount?: string | null
+  identifiers?: Record<string, string>
+  ambiguityReason?: string | null
+  sourceRegionId?: string | null
   candidates: IngredientCandidate[]
+}
+
+export interface IngredientGroups {
+  active: ParsedIngredient[]
+  inactive: ParsedIngredient[]
+  nutrients: ParsedIngredient[]
+  foodAdditives: ParsedIngredient[]
+  warnings: ParsedIngredient[]
+  other: ParsedIngredient[]
+}
+
+export interface ParsedIngredientsResult {
+  items: ParsedIngredient[]
+  groups?: IngredientGroups
+  categoryRulesApplied?: Category | null
+  ambiguousCount?: number
 }
 
 export interface ScanImage {
@@ -139,9 +176,16 @@ export interface IngredientReport {
   dataGaps: string[]
 }
 
+export type SourceKind =
+  | 'regulatory'
+  | 'scientific_research'
+  | 'chemical_database'
+  | 'authoritative_monograph'
+
 export interface Reference {
   citationId: string
   source: string
+  sourceKind?: SourceKind
   title: string
   identifier: string
   date: string
@@ -149,6 +193,7 @@ export interface Reference {
   studyType: string
   evidenceGrade: EvidenceGrade
   url?: string
+  retrievedAt?: string
 }
 
 export interface RuleResult {
@@ -224,9 +269,41 @@ export interface EvidenceGradeMeta {
 
 export interface UserProfile {
   displayName: string
-  email: string
+  email: string | null
   locale: string
   retentionDays: number
+}
+
+export interface AuthSessionInfo {
+  userId: string
+  displayName: string
+  email: string | null
+  isAnonymous: boolean
+  locale: string
+  retentionDays: number
+  scanCount: number
+  freeScanLimit: number
+}
+
+export interface WeeklyActivityPoint {
+  week: string
+  scans: number
+}
+
+export interface UserStats {
+  totalScans: number
+  weeklyActivity: WeeklyActivityPoint[]
+  concernCounts: Partial<Record<ConcernLevel, number>>
+}
+
+export interface FollowUpItem {
+  id?: string
+  question?: string
+  answer: string
+  citationIds: string[]
+  refused: boolean
+  reason?: string
+  createdAt?: string
 }
 
 export interface ProblemDetail {
@@ -241,6 +318,36 @@ export interface ScanEvent {
   type: 'stage' | 'partial' | 'needs_input' | 'done' | 'error'
   stage?: StreamStage
   data?: unknown
+}
+
+export interface OcrProcessResult {
+  scanId: string
+  engine: string
+  status: ScanStatus
+  imagesProcessed: number
+  duplicateImagesSkipped: number
+  deduplicatedLines: number
+  regionsCreated: number
+  ingredientsParsed: number
+  unreadableImages: number
+  warnings: string[]
+}
+
+export interface ChatMessage {
+  id: string
+  question: string
+  answer: string
+  provider?: string | null
+  createdAt: string
+}
+
+export interface ScanChatResult {
+  scanId: string
+  title: string
+  category: Category
+  extractedText: string
+  messages: ChatMessage[]
+  latestAnswer?: string | null
 }
 
 export interface Paginated<T> {

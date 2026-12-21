@@ -1,12 +1,11 @@
 'use client'
 
 import Link from 'next/link'
-import { ArrowRight, Camera, ScanLine } from 'lucide-react'
+import { Camera, ScanLine } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, XAxis } from 'recharts'
-import { useScans } from '@/lib/data/hooks'
+import { useScans, useStats } from '@/lib/data/hooks'
 import { CONCERN_META } from '@/lib/constants'
 import type { ConcernLevel } from '@/lib/api/types'
-import { sampleWeeklyActivity } from '@/lib/sample-data'
 import { PageHeader } from '@/components/shared/page-header'
 import { ScanRow } from '@/components/scans/scan-row'
 import { buttonVariants } from '@/components/ui/button'
@@ -28,44 +27,28 @@ const CONCERN_BAR: Record<ConcernLevel, string> = {
 
 export function DashboardView() {
   const { data: scans, isLoading } = useScans()
+  const { data: stats } = useStats()
   const recent = scans?.slice(0, 5) ?? []
   const needsReview = scans?.filter((s) => s.status === 'needs_input') ?? []
   const completed = scans?.filter((s) => s.status === 'complete' && s.overallConcern) ?? []
   const concernCounts = CONCERN_ORDER.map((level) => ({
     level,
-    count: completed.filter((s) => s.overallConcern === level).length,
+    count: stats ? (stats.concernCounts[level] ?? 0) : completed.filter((s) => s.overallConcern === level).length,
   }))
+  const totalCompleted = concernCounts.reduce((sum, item) => sum + item.count, 0)
+  const weeklyActivity = stats?.weeklyActivity ?? []
 
   return (
     <>
       <PageHeader
         title="Dashboard"
-        description="Your recent scans and what still needs your attention."
+        description="Your recent ingredient chats and label scans."
         actions={
           <Link href="/scan" className={buttonVariants()}>
             <ScanLine data-icon="inline-start" /> New scan
           </Link>
         }
       />
-
-      {needsReview.length > 0 ? (
-        <div className="flex flex-col gap-3 rounded-xl border border-warning/50 bg-warning/10 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-col gap-0.5">
-            <p className="text-sm font-medium text-warning-foreground">
-              {needsReview.length === 1 ? '1 scan needs' : `${needsReview.length} scans need`} your confirmation
-            </p>
-            <p className="text-sm text-warning-foreground/90">
-              Some ingredients could not be read with confidence. Confirm them before analysis runs.
-            </p>
-          </div>
-          <Link
-            href={`/scans/${needsReview[0].id}/review`}
-            className={cn(buttonVariants({ variant: 'outline' }), 'shrink-0 bg-background')}
-          >
-            Review now <ArrowRight data-icon="inline-end" />
-          </Link>
-        </div>
-      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
@@ -110,7 +93,7 @@ export function DashboardView() {
                     <span
                       key={level}
                       className={CONCERN_BAR[level]}
-                      style={{ width: `${(count / Math.max(completed.length, 1)) * 100}%` }}
+                      style={{ width: `${(count / Math.max(totalCompleted, 1)) * 100}%` }}
                     />
                   ) : null,
                 )}
@@ -135,14 +118,18 @@ export function DashboardView() {
               <CardDescription>Last 8 weeks</CardDescription>
             </CardHeader>
             <CardContent>
-              <ChartContainer config={chartConfig} className="aspect-auto h-36 w-full">
-                <BarChart data={sampleWeeklyActivity} margin={{ left: 0, right: 0, top: 4, bottom: 0 }}>
-                  <CartesianGrid vertical={false} />
-                  <XAxis dataKey="week" tickLine={false} axisLine={false} tickMargin={8} fontSize={11} interval={1} />
-                  <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel />} />
-                  <Bar dataKey="scans" fill="var(--color-scans)" radius={4} />
-                </BarChart>
-              </ChartContainer>
+              {weeklyActivity.length > 0 ? (
+                <ChartContainer config={chartConfig} className="aspect-auto h-36 w-full">
+                  <BarChart data={weeklyActivity} margin={{ left: 0, right: 0, top: 4, bottom: 0 }}>
+                    <CartesianGrid vertical={false} />
+                    <XAxis dataKey="week" tickLine={false} axisLine={false} tickMargin={8} fontSize={11} interval={1} />
+                    <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel />} />
+                    <Bar dataKey="scans" fill="var(--color-scans)" radius={4} />
+                  </BarChart>
+                </ChartContainer>
+              ) : (
+                <p className="py-10 text-center text-xs text-muted-foreground">No activity recorded yet.</p>
+              )}
             </CardContent>
           </Card>
         </div>

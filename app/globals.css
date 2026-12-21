@@ -155,9 +155,46 @@
   animation: scan-sweep 3.6s ease-in-out infinite;
 }
 
+@keyframes fade-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes shimmer-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.animate-fade-up {
+  animation: fade-up-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ai-shimmer-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, oklch(1 0 0 / 0.38), transparent);
+  animation: shimmer-sweep 1.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .scan-sweep {
     animation: none;
     opacity: 0;
+  }
+  .animate-fade-up,
+  .ai-shimmer-bar::after {
+    animation: none;
   }
 }

@@ -1,7 +1,7 @@
 export const MAX_IMAGES = 6
 export const MAX_BYTES = 10 * 1024 * 1024
-export const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/heic', 'image/heif', 'image/webp']
-export const ACCEPT_ATTR = [...ACCEPTED_TYPES, '.heic', '.heif'].join(',')
+export const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+export const ACCEPT_ATTR = ACCEPTED_TYPES.join(',')
 
 export type UploadStatus = 'queued' | 'uploading' | 'done' | 'failed'
 export type ImageSource = 'camera' | 'library'
@@ -22,9 +22,7 @@ export function formatBytes(bytes: number) {
 }
 
 function isAcceptedImage(file: File) {
-  if (ACCEPTED_TYPES.includes(file.type)) return true
-  // Some browsers report an empty MIME type for HEIC files from iPhones.
-  return file.type === '' && /\.(heic|heif)$/i.test(file.name)
+  return ACCEPTED_TYPES.includes(file.type)
 }
 
 function fingerprint(file: File) {
@@ -45,7 +43,7 @@ export function prepareFiles(files: File[], existing: SelectedImage[], source: I
 
   for (const file of files) {
     if (!isAcceptedImage(file)) {
-      rejected.push({ name: file.name, reason: 'Unsupported format. Use JPEG, PNG, HEIC or WebP.' })
+      rejected.push({ name: file.name, reason: 'Unsupported format. Use JPEG, PNG or WebP.' })
       continue
     }
     if (file.size > MAX_BYTES) {

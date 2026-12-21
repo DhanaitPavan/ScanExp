@@ -26,7 +26,7 @@ export function SourcesAlternatives({
       <ul className="flex flex-col gap-3 md:hidden">
         {sorted.map((ing) => (
           <li
-            key={ing.canonicalId}
+            key={`${ing.canonicalId}-${ing.position}`}
             className="flex flex-col gap-3 rounded-lg border border-border p-3"
           >
             <span className="text-sm font-medium">{ing.name}</span>
@@ -36,7 +36,7 @@ export function SourcesAlternatives({
         ))}
       </ul>
 
-      <div className="hidden overflow-hidden rounded-lg border border-border md:block">
+      <div className="hidden overflow-x-auto rounded-lg border border-border md:block">
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/50">
@@ -47,7 +47,7 @@ export function SourcesAlternatives({
           </TableHeader>
           <TableBody>
             {sorted.map((ing) => (
-              <TableRow key={ing.canonicalId}>
+              <TableRow key={`${ing.canonicalId}-${ing.position}`}>
                 <TableCell className="align-top font-medium whitespace-normal">
                   {ing.name}
                 </TableCell>

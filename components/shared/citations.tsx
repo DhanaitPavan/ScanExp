@@ -31,7 +31,15 @@ export function CitationProvider({ references, children }: { references: Referen
   )
 }
 
+const SOURCE_KIND_LABELS: Record<string, string> = {
+  regulatory: 'Regulatory',
+  scientific_research: 'Scientific research',
+  authoritative_monograph: 'Authoritative monograph',
+  chemical_database: 'Chemical database',
+}
+
 function ReferenceDetail({ reference }: { reference: Reference }) {
+  const kindLabel = reference.sourceKind ? SOURCE_KIND_LABELS[reference.sourceKind] : null
   return (
     <>
       <SheetHeader>
@@ -44,6 +52,11 @@ function ReferenceDetail({ reference }: { reference: Reference }) {
       <div className="flex flex-col gap-5 px-4 pb-6">
         <div className="flex flex-wrap items-center gap-2">
           <EvidenceBadge grade={reference.evidenceGrade} />
+          {kindLabel ? (
+            <span className="rounded-full border border-primary/30 bg-accent px-2 py-0.5 text-xs font-medium text-accent-foreground">
+              {kindLabel}
+            </span>
+          ) : null}
           <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
             {reference.studyType}
           </span>
@@ -61,6 +74,12 @@ function ReferenceDetail({ reference }: { reference: Reference }) {
           <dd className="font-mono text-xs break-all">{reference.identifier}</dd>
           <dt className="text-muted-foreground">Published</dt>
           <dd>{reference.date}</dd>
+          {reference.retrievedAt ? (
+            <>
+              <dt className="text-muted-foreground">Retrieved</dt>
+              <dd>{reference.retrievedAt.slice(0, 10)}</dd>
+            </>
+          ) : null}
         </dl>
         {reference.url ? (
           <a

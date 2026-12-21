@@ -1,14 +1,16 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { History, LayoutDashboard, Menu, ScanLine, Settings } from 'lucide-react'
+import { History, LayoutDashboard, LogIn, LogOut, Menu, ScanLine, Settings, UserRound } from 'lucide-react'
+import { mutate } from 'swr'
 import { cn } from '@/lib/utils'
+import { revokeSession } from '@/lib/api/services'
+import { useAuthMe } from '@/lib/data/hooks'
 import { Logo } from '@/components/brand/logo'
-import { SampleBanner } from '@/components/shared/sample-banner'
 import { ThemeToggle } from '@/components/theme/theme-toggle'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 
 const NAV = [
@@ -49,6 +51,69 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   )
 }
 
+function AccountCard({ onNavigate }: { onNavigate?: () => void }) {
+  const router = useRouter()
+  const { data: me } = useAuthMe()
+  const [signingOut, setSigningOut] = useState(false)
+
+  async function handleSignOut() {
+    setSigningOut(true)
+    try {
+      await revokeSession()
+      await mutate(() => true, undefined, { revalidate: true })
+      onNavigate?.()
+      router.push('/auth?tab=login')
+      router.refresh()
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
+  if (!me) return null
+
+  const remaining = Math.max(0, (me.freeScanLimit ?? 3) - (me.scanCount ?? 0))
+
+  return (
+    <div className="rounded-lg border border-sidebar-border bg-background/60 p-2.5 text-xs">
+      <div className="flex items-center gap-2">
+        <UserRound className="size-4 shrink-0 text-primary" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-medium text-foreground">{me.displayName}</p>
+          <p className="truncate text-[11px] text-muted-foreground">
+            {me.isAnonymous
+              ? `${remaining} of ${me.freeScanLimit} free scans left`
+              : me.email ?? 'Signed in'}
+          </p>
+        </div>
+      </div>
+      <div className="mt-2.5 flex gap-1.5">
+        {me.isAnonymous ? (
+          <Link
+            href="/auth"
+            onClick={onNavigate}
+            className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'h-7 w-full text-xs')}
+          >
+            <LogIn className="size-3.5" aria-hidden="true" />
+            Sign in / Sign up
+          </Link>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={signingOut}
+            onClick={handleSignOut}
+            className="h-7 w-full text-xs"
+          >
+            <LogOut className="size-3.5" aria-hidden="true" />
+            {signingOut ? 'Signing out…' : 'Sign out'}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function SidebarFooter() {
   return (
     <p className="text-xs leading-relaxed text-muted-foreground">
@@ -66,9 +131,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <Logo href="/dashboard" className="px-2.5" />
           <NavLinks />
         </div>
-        <div className="flex items-end justify-between gap-2 pl-2.5">
-          <SidebarFooter />
-          <ThemeToggle className="shrink-0" />
+        <div className="flex flex-col gap-3">
+          <AccountCard />
+          <div className="flex items-end justify-between gap-2 pl-2.5">
+            <SidebarFooter />
+            <ThemeToggle className="shrink-0" />
+          </div>
         </div>
       </aside>
 
@@ -88,7 +156,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Logo href="/dashboard" className="px-2.5" />
                   <NavLinks onNavigate={() => setOpen(false)} />
                 </div>
-                <div className="px-2.5">
+                <div className="flex flex-col gap-3 px-2.5">
+                  <AccountCard onNavigate={() => setOpen(false)} />
                   <SidebarFooter />
                 </div>
               </div>
@@ -96,7 +165,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Sheet>
           </div>
         </header>
-        <SampleBanner />
         <main className="flex-1 px-4 py-6 md:px-8 md:py-10">
           <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">{children}</div>
         </main>

@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, Send } from "lucide-react";
 import type { Claim } from "@/lib/api/types";
 import { askFollowUpQuestion } from "@/lib/api/services";
-import { isSampleMode } from "@/lib/data/hooks";
+import { useScanQuestions } from "@/lib/data/hooks";
 import { ClaimText } from "@/components/shared/citations";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,10 +20,31 @@ import { Textarea } from "@/components/ui/textarea";
 type Answer = { question: string; claims: Claim[] };
 
 export function FollowUp({ scanId }: { scanId: string }) {
+  const { data: persisted } = useScanQuestions(scanId);
   const [question, setQuestion] = useState("");
   const [pending, setPending] = useState(false);
   const [answers, setAnswers] = useState<Answer[]>([]);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (persisted && persisted.length > 0 && answers.length === 0) {
+      setAnswers(
+        persisted.map((item, idx) => ({
+          question: item.question ?? "",
+          claims: [
+            {
+              id: item.id ?? `fu-saved-${idx}`,
+              text: item.refused
+                ? (item.reason ?? "This question is outside what the report’s sources can answer.")
+                : item.answer,
+              certainty: item.citationIds.length ? "established" : "uncertain",
+              citationIds: item.citationIds,
+            },
+          ],
+        })),
+      );
+    }
+  }, [persisted, answers.length]);
 
   async function submit() {
     const q = question.trim();
@@ -31,31 +52,18 @@ export function FollowUp({ scanId }: { scanId: string }) {
     setPending(true);
     setError(null);
     try {
-      let claims: Claim[];
-      if (isSampleMode) {
-        await new Promise((r) => setTimeout(r, 800));
-        claims = [
-          {
-            id: `fu-${Date.now()}`,
-            text: "Sample mode: follow-up answers are generated only from this report’s retrieved sources once the backend is connected.",
-            certainty: "uncertain",
-            citationIds: [],
-          },
-        ];
-      } else {
-        const res = await askFollowUpQuestion(scanId, q);
-        claims = [
-          {
-            id: `fu-${Date.now()}`,
-            text: res.refused
-              ? (res.reason ??
-                "This question is outside what the report’s sources can answer.")
-              : res.answer,
-            certainty: res.citationIds.length ? "established" : "uncertain",
-            citationIds: res.citationIds,
-          },
-        ];
-      }
+      const res = await askFollowUpQuestion(scanId, q);
+      const claims: Claim[] = [
+        {
+          id: `fu-${Date.now()}`,
+          text: res.refused
+            ? (res.reason ??
+              "This question is outside what the report’s sources can answer.")
+            : res.answer,
+          certainty: res.citationIds.length ? "established" : "uncertain",
+          citationIds: res.citationIds,
+        },
+      ];
       setAnswers((prev) => [...prev, { question: q, claims }]);
       setQuestion("");
     } catch {

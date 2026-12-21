@@ -28,7 +28,7 @@ export function Interactions({ report }: { report: Report }) {
         {withData.length ? (
           <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
             {withData.map((ing) => (
-              <li key={ing.canonicalId} className="flex flex-col gap-1.5 p-3">
+              <li key={`${ing.canonicalId}-${ing.position}`} className="flex flex-col gap-1.5 p-3">
                 <span className="text-sm font-medium">{ing.name}</span>
                 {ing.facets.interactions.map((c) => (
                   <ClaimText key={c.id} claim={c} />

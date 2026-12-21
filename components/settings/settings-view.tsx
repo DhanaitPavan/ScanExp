@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Download, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { deleteAccount, exportMyData, updateProfile } from '@/lib/api/services'
-import { isSampleMode, useProfile } from '@/lib/data/hooks'
+import { useProfile } from '@/lib/data/hooks'
 import { PageHeader } from '@/components/shared/page-header'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -34,7 +34,7 @@ const retentionItems = [
 export function SettingsView() {
   const { data: profile, isLoading } = useProfile()
   if (isLoading || !profile) return <Skeleton className="h-96 w-full" />
-  return <SettingsForm key={profile.email} initial={profile} />
+  return <SettingsForm key={profile.email ?? profile.displayName} initial={profile} />
 }
 
 function SettingsForm({ initial }: { initial: NonNullable<ReturnType<typeof useProfile>['data']> }) {
@@ -46,7 +46,7 @@ function SettingsForm({ initial }: { initial: NonNullable<ReturnType<typeof useP
     e.preventDefault()
     setSaving(true)
     try {
-      if (!isSampleMode) await updateProfile({ displayName, retentionDays: Number(retention) })
+      await updateProfile({ displayName, retentionDays: Number(retention) })
       toast.success('Settings saved.')
     } catch {
       toast.error('Could not save settings.')
@@ -56,23 +56,23 @@ function SettingsForm({ initial }: { initial: NonNullable<ReturnType<typeof useP
   }
 
   async function handleExport() {
-    if (isSampleMode) {
-      toast.info('Data export is available once the backend is connected.')
-      return
-    }
     try {
-      await exportMyData()
-      toast.success('Export requested. You will receive a download link by email.')
+      const blob = await exportMyData()
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = 'scanexp-data-export.json'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(url)
+      toast.success('Data export downloaded.')
     } catch {
-      toast.error('Could not start the export.')
+      toast.error('Could not export your data.')
     }
   }
 
   async function handleDelete() {
-    if (isSampleMode) {
-      toast.info('Account deletion is available once the backend is connected.')
-      return
-    }
     try {
       await deleteAccount()
       toast.success('Account deleted.')
@@ -98,7 +98,7 @@ function SettingsForm({ initial }: { initial: NonNullable<ReturnType<typeof useP
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="email">Email</Label>
-              <Input id="email" value={initial.email} disabled />
+              <Input id="email" value={initial.email ?? 'Anonymous guest session'} disabled />
             </div>
           </CardContent>
         </Card>

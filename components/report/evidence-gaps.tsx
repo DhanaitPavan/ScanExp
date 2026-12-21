@@ -102,7 +102,7 @@ export function EvidenceGaps({ report }: { report: Report }) {
             </thead>
             <tbody>
               {sorted.map((ing) => (
-                <tr key={ing.canonicalId} className="border-t border-border">
+                <tr key={`${ing.canonicalId}-${ing.position}`} className="border-t border-border">
                   <th
                     scope="row"
                     className="sticky left-0 max-w-40 truncate bg-card px-3 py-2 text-left font-medium"
@@ -140,7 +140,7 @@ export function EvidenceGaps({ report }: { report: Report }) {
             {sorted
               .filter((i) => i.dataGaps.length)
               .map((ing) => (
-                <li key={ing.canonicalId} className="flex flex-col gap-1">
+                <li key={`${ing.canonicalId}-${ing.position}`} className="flex flex-col gap-1">
                   <span className="text-sm font-medium">{ing.name}</span>
                   <span className="flex flex-wrap gap-1.5">
                     {ing.dataGaps.map((g) => (

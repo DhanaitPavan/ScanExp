@@ -85,7 +85,7 @@ export function IngredientList({
         >
           {sorted.map((ing) => (
             <IngredientProfile
-              key={ing.canonicalId}
+              key={`${ing.canonicalId}-${ing.position}`}
               ing={ing}
               raw={matchParsed(ing, parsed)}
             />
@@ -127,7 +127,7 @@ function IngredientSummaryTable({
             const amount = statedAmount(raw?.rawText);
             const unidentified = isUnidentified(ing);
             return (
-              <TableRow key={ing.canonicalId}>
+              <TableRow key={`${ing.canonicalId}-${ing.position}`}>
                 <TableCell className="align-top font-mono text-xs text-muted-foreground tabular-nums">
                   {ing.position}
                 </TableCell>
@@ -228,7 +228,7 @@ function IngredientProfile({
   ).filter((k) => ing.identifiers[k]);
 
   return (
-    <AccordionItem value={ing.canonicalId} className="px-3 md:px-4">
+    <AccordionItem value={`${ing.canonicalId}-${ing.position}`} className="px-3 md:px-4">
       <AccordionTrigger className="py-4 hover:no-underline">
         <span className="flex min-w-0 flex-1 flex-col gap-2 text-left sm:flex-row sm:items-center sm:gap-4">
           <span className="flex min-w-0 items-baseline gap-3">

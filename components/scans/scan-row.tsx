@@ -8,7 +8,7 @@ import { CategoryIcon } from '@/components/shared/category-icon'
 const dateFormatter = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' })
 
 export function scanHref(scan: ScanSummary) {
-  return scan.status === 'needs_input' ? `/scans/${scan.id}/review` : `/scans/${scan.id}/report`
+  return `/scans/${scan.id}/report`
 }
 
 export function ScanStatusCell({ scan }: { scan: ScanSummary }) {
@@ -37,11 +37,13 @@ export function ScanRow({ scan }: { scan: ScanSummary }) {
     <li>
       <Link
         href={scanHref(scan)}
-        className="group flex items-center gap-4 rounded-lg px-3 py-3 transition-colors hover:bg-muted focus-visible:bg-muted"
+        className="group flex items-center gap-4 rounded-xl border border-transparent px-3 py-3 transition-all duration-200 ease-out hover:border-border/80 hover:bg-muted/70 hover:shadow-xs focus-visible:bg-muted"
       >
-        <CategoryIcon category={scan.category} />
+        <div className="transition-transform duration-200 group-hover:scale-105">
+          <CategoryIcon category={scan.category} />
+        </div>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-sm font-medium text-foreground">{scan.title}</span>
+          <span className="truncate text-sm font-medium text-foreground transition-colors group-hover:text-primary">{scan.title}</span>
           <span className="text-xs leading-relaxed text-pretty text-muted-foreground sm:truncate">
             {CATEGORY_META[scan.category].short} · {scan.ingredientCount} ingredients ·{' '}
             {dateFormatter.format(new Date(scan.createdAt))}
@@ -51,7 +53,7 @@ export function ScanRow({ scan }: { scan: ScanSummary }) {
           <ScanStatusCell scan={scan} />
         </div>
         <ChevronRight
-          className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+          className="size-4 text-muted-foreground transition-transform duration-200 group-hover:translate-x-1 group-hover:text-primary"
           aria-hidden="true"
         />
       </Link>

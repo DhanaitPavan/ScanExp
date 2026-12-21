@@ -80,7 +80,7 @@ function ClaimBalance({ ingredients }: { ingredients: IngredientReport[] }) {
         </thead>
         <tbody>
           {rows.map(({ ing, benefits, concerns }) => (
-            <tr key={ing.canonicalId}>
+            <tr key={`${ing.canonicalId}-${ing.position}`}>
               <th
                 scope="row"
                 className="w-32 min-w-32 py-1 pr-3 text-left text-xs font-normal text-foreground sm:w-52 sm:min-w-52"
@@ -157,7 +157,7 @@ function Column({
       <ul className="flex flex-col divide-y divide-border">
         {withClaims.map((ing) => (
           <li
-            key={ing.canonicalId}
+            key={`${ing.canonicalId}-${ing.position}`}
             className="flex flex-col gap-2 py-3 first:pt-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">

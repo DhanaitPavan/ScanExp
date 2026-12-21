@@ -64,10 +64,10 @@ export default function LandingPage() {
                 Scan a label <ArrowRight data-icon="inline-end" />
               </Link>
               <Link
-                href="/scans/sample-001/report"
+                href="/dashboard"
                 className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), 'h-11 px-5 text-base')}
               >
-                View a sample report
+                Open dashboard
               </Link>
             </div>
             <p className="text-sm text-muted-foreground">Informational only. Not medical advice.</p>

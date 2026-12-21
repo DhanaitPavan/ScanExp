@@ -66,7 +66,7 @@ export function ExposureTable({
         >
           {rows.map(({ ing, amount }) => (
             <li
-              key={ing.canonicalId}
+              key={`${ing.canonicalId}-${ing.position}`}
               className="grid grid-cols-[1.25rem_1fr] items-center gap-2 sm:grid-cols-[1.25rem_12rem_1fr]"
             >
               <span className="font-mono text-xs text-muted-foreground tabular-nums">
@@ -96,7 +96,7 @@ export function ExposureTable({
         </ol>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-border">
+      <div className="overflow-x-auto rounded-lg border border-border">
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/50">
@@ -110,7 +110,7 @@ export function ExposureTable({
           </TableHeader>
           <TableBody>
             {rows.map(({ ing, amount }) => (
-              <TableRow key={ing.canonicalId}>
+              <TableRow key={`${ing.canonicalId}-${ing.position}`}>
                 <TableCell className="align-top font-mono text-xs text-muted-foreground">
                   {ing.position}
                 </TableCell>

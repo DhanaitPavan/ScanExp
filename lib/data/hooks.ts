@@ -1,42 +1,74 @@
 'use client'
 
 import useSWR from 'swr'
-import { isApiConfigured } from '@/lib/api/client'
-import { getIngredient, getReport, getScan, listMyScans } from '@/lib/api/services'
+import type { Category, Paginated, ScanSummary, UserStats } from '@/lib/api/types'
 import {
-  getSampleIngredient,
-  getSampleReport,
-  getSampleScanDetail,
-  sampleProfile,
-  sampleScans,
-} from '@/lib/sample-data'
+  getAuthMe,
+  getIngredient,
+  getMyProfile,
+  getMyStats,
+  getReport,
+  getScan,
+  getScanChat,
+  listMyScans,
+  listScanQuestions,
+} from '@/lib/api/services'
 
-/** True when the UI is rendering labelled sample data instead of the backend. */
-export const isSampleMode = !isApiConfigured
-
-export function useScans() {
-  return useSWR(['scans'], async () => {
-    if (isSampleMode) return sampleScans
-    const page = await listMyScans({ limit: 50 })
+export function useScans(params: { limit?: number; q?: string; category?: Category } = {}) {
+  const key = ['scans', params.limit ?? 50, params.q ?? '', params.category ?? 'all'] as const
+  return useSWR<ScanSummary[]>(key, async () => {
+    const page = await listMyScans({
+      limit: params.limit ?? 50,
+      q: params.q?.trim() || undefined,
+      category: params.category,
+    })
     return page.items
   })
 }
 
-export function useScan(scanId: string) {
-  return useSWR(['scan', scanId], () => (isSampleMode ? getSampleScanDetail(scanId) : getScan(scanId)))
-}
-
-export function useReport(scanId: string) {
-  return useSWR(['report', scanId], () => (isSampleMode ? getSampleReport(scanId) : getReport(scanId)))
-}
-
-export function useIngredient(canonicalId: string) {
-  return useSWR(['ingredient', canonicalId], async () => {
-    if (isSampleMode) return getSampleIngredient(canonicalId)
-    return getIngredient(canonicalId)
+export function useScansPage(params: { limit?: number; cursor?: string; q?: string; category?: Category } = {}) {
+  const key = ['scans-page', params.limit ?? 20, params.cursor ?? '', params.q ?? '', params.category ?? 'all'] as const
+  return useSWR<Paginated<ScanSummary>>(key, async () => {
+    return listMyScans({
+      limit: params.limit ?? 20,
+      cursor: params.cursor,
+      q: params.q?.trim() || undefined,
+      category: params.category,
+    })
   })
 }
 
+export function useScan(scanId: string) {
+  return useSWR(['scan', scanId], () => getScan(scanId))
+}
+
+export function useScanChat(scanId: string) {
+  return useSWR(['scan-chat', scanId], () => getScanChat(scanId))
+}
+
+export function useReport(scanId: string) {
+  return useSWR(['report', scanId], () => getReport(scanId))
+}
+
+export function useScanQuestions(scanId: string) {
+  return useSWR(['scan-questions', scanId], async () => {
+    const res = await listScanQuestions(scanId)
+    return res.items
+  })
+}
+
+export function useIngredient(canonicalId: string) {
+  return useSWR(['ingredient', canonicalId], () => getIngredient(canonicalId))
+}
+
+export function useAuthMe() {
+  return useSWR(['auth-me'], () => getAuthMe())
+}
+
 export function useProfile() {
-  return useSWR(['profile'], async () => sampleProfile)
+  return useSWR(['profile'], () => getMyProfile())
+}
+
+export function useStats() {
+  return useSWR<UserStats>(['stats'], () => getMyStats())
 }

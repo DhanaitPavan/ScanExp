@@ -1,20 +1,25 @@
 'use client'
 
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { TriangleAlert, X } from 'lucide-react'
+import { Check, Loader2, Sparkles, TriangleAlert, X } from 'lucide-react'
+import { mutate } from 'swr'
+import { cn } from '@/lib/utils'
+import { ApiError } from '@/lib/api/client'
 import type { ScanEvent, StreamStage } from '@/lib/api/types'
+import { useAuthMe } from '@/lib/data/hooks'
 import { CATEGORY_META, STREAM_STAGES } from '@/lib/constants'
-import { isSampleMode } from '@/lib/data/hooks'
 import {
   completeImageUpload,
   createScan,
+  processScanOcr,
   registerScanImages,
+  sendScanChat,
   submitManualText,
   subscribeToScanEvents,
   uploadToPresignedUrl,
 } from '@/lib/api/services'
-import { SAMPLE_SCAN_ID } from '@/lib/sample-data'
 import { PageHeader } from '@/components/shared/page-header'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -27,8 +32,8 @@ import { ImagePreview } from './image-preview'
 import { ImageSourcePicker } from './image-source'
 import { ImageTray } from './image-tray'
 import { cameraErrorTitle, PermissionNotice } from './permission-notice'
+import { ReportView } from '@/components/report/report-view'
 import { ScanActionBar, type ScanPhase } from './scan-action-bar'
-import { ScanProgress } from './scan-progress'
 import {
   ACCEPT_ATTR,
   isTouchDevice,
@@ -54,7 +59,6 @@ export function NewScanView() {
   const nativeCameraInputRef = useRef<HTMLInputElement>(null)
   const imagesRef = useRef<SelectedImage[]>([])
   const sessionRef = useRef<LiveSession | null>(null)
-  const timersRef = useRef<number[]>([])
 
   const [category, setCategory] = useState<CategoryChoice>('auto')
   const [mode, setMode] = useState<Mode>('photos')
@@ -67,6 +71,8 @@ export function NewScanView() {
   const [cameraOpen, setCameraOpen] = useState(false)
   const [cameraError, setCameraError] = useState<CameraErrorKind | null>(null)
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
+  const [completedScanId, setCompletedScanId] = useState<string | null>(null)
+  const { data: authMe } = useAuthMe()
 
   const locked = phase !== 'idle'
 
@@ -103,9 +109,7 @@ export function NewScanView() {
   )
 
   useEffect(() => {
-    const timers = timersRef.current
     return () => {
-      timers.forEach((t) => window.clearTimeout(t))
       sessionRef.current?.unsubscribe()
       imagesRef.current.forEach((img) => URL.revokeObjectURL(img.previewUrl))
     }
@@ -168,36 +172,6 @@ export function NewScanView() {
   const handleCameraError = useCallback((kind: CameraErrorKind | null) => setCameraError(kind), [])
   const handleCapture = useCallback((file: File) => addFiles([file], 'camera'), [addFiles])
 
-  function schedule(fn: () => void, delay: number) {
-    timersRef.current.push(window.setTimeout(fn, delay))
-  }
-
-  function finishSampleStages(stages: StreamStage[]) {
-    stages.forEach((s, i) => schedule(() => setStage(s), i * 900))
-    schedule(() => router.push(`/scans/${SAMPLE_SCAN_ID}/review`), stages.length * 900 + 400)
-  }
-
-  function runSampleSimulation() {
-    if (mode === 'text') {
-      finishSampleStages(['reading', 'identifying'])
-      return
-    }
-    const progress = new Map(imagesRef.current.map((img) => [img.id, 0]))
-    const tick = () => {
-      let allDone = true
-      for (const [id, value] of progress) {
-        if (value >= 1) continue
-        const next = Math.min(1, value + 0.05 + Math.random() * 0.12)
-        progress.set(id, next)
-        updateUpload(id, next >= 1 ? 'done' : 'uploading', next)
-        if (next < 1) allDone = false
-      }
-      if (allDone) finishSampleStages(['reading', 'identifying'])
-      else schedule(tick, 140)
-    }
-    tick()
-  }
-
   async function uploadImages(ids: string[]) {
     const session = sessionRef.current
     if (!session) return
@@ -221,30 +195,79 @@ export function NewScanView() {
       setError(
         `${failed.length} ${failed.length === 1 ? 'photo' : 'photos'} didn’t upload. Check your connection and retry. Uploaded photos are kept.`,
       )
+      return false
     }
+    return true
+  }
+
+  async function runOcrAndAnalyse(scanId: string) {
+    setStage('reading')
+    const ocrResult = await processScanOcr(scanId)
+    sessionRef.current?.unsubscribe()
+    sessionRef.current = null
+
+    if (ocrResult.regionsCreated === 0) {
+      router.push(`/scans/${scanId}/review`)
+      return
+    }
+
+    setStage('identifying')
+    await new Promise((r) => setTimeout(r, 250))
+    setStage('analysing')
+    await sendScanChat(scanId)
+    setStage('writing')
+    await Promise.all([
+      mutate(['scan', scanId]),
+      mutate(['scan-chat', scanId]),
+      mutate(['auth-me']),
+      mutate((key) => Array.isArray(key) && (key[0] === 'scans' || key[0] === 'scans-page' || key[0] === 'stats')),
+    ])
+    setStage(null)
+    setPhase('idle')
+    setCompletedScanId(scanId)
   }
 
   async function runLiveScan() {
+    setCompletedScanId(null)
     const created = await createScan({ category: category === 'auto' ? undefined : category, locale: 'en' })
     const scanId = created.scanId
 
-    const unsubscribe = subscribeToScanEvents(scanId, (event: ScanEvent) => {
-      if (event.type === 'stage' && event.stage) setStage(event.stage)
-      if (event.type === 'needs_input' || event.type === 'done') {
-        unsubscribe()
-        router.push(`/scans/${scanId}/review`)
-      }
-      if (event.type === 'error') {
-        unsubscribe()
-        setStage(null)
-        setPhase('idle')
-        setError('The scan could not be completed. Try clearer photos or enter the text manually.')
-      }
-    })
+    const unsubscribe = subscribeToScanEvents(
+      scanId,
+      (event: ScanEvent) => {
+        if (event.type === 'stage' && event.stage) setStage(event.stage)
+        if (event.type === 'error' && event.data) {
+          unsubscribe()
+          setStage(null)
+          setPhase('idle')
+          setError('The scan could not be completed. Try clearer photos or enter the text manually.')
+        }
+      },
+      () => {
+        // Transient SSE disconnect should not cancel active HTTP upload/OCR requests.
+      },
+    )
     sessionRef.current = { scanId, targets: {}, unsubscribe }
 
     if (mode === 'text') {
+      setStage('reading')
       await submitManualText(scanId, manualText, 'ingredients')
+      setStage('identifying')
+      await new Promise((r) => setTimeout(r, 200))
+      setStage('analysing')
+      await sendScanChat(scanId, manualText)
+      setStage('writing')
+      unsubscribe()
+      sessionRef.current = null
+      await Promise.all([
+        mutate(['scan', scanId]),
+        mutate(['scan-chat', scanId]),
+        mutate(['auth-me']),
+        mutate((key) => Array.isArray(key) && (key[0] === 'scans' || key[0] === 'scans-page' || key[0] === 'stats')),
+      ])
+      setStage(null)
+      setPhase('idle')
+      setCompletedScanId(scanId)
       return
     }
 
@@ -253,7 +276,7 @@ export function NewScanView() {
     const registrations = await Promise.all(
       current.map(async ({ file }) => ({
         filename: file.name,
-        contentType: file.type || 'image/heic',
+        contentType: file.type || 'image/jpeg',
         size: file.size,
         sha256: await sha256(file),
       })),
@@ -262,7 +285,10 @@ export function NewScanView() {
     current.forEach((img, index) => {
       sessionRef.current!.targets[img.id] = targets[index]
     })
-    await uploadImages(current.map((img) => img.id))
+    const allUploaded = await uploadImages(current.map((img) => img.id))
+    if (allUploaded) {
+      await runOcrAndAnalyse(scanId)
+    }
   }
 
   async function retryFailedUploads() {
@@ -270,7 +296,17 @@ export function NewScanView() {
     setError(null)
     setPhase('running')
     setStage('uploading')
-    await uploadImages(failedIds)
+    const allUploaded = await uploadImages(failedIds)
+    const session = sessionRef.current
+    if (allUploaded && session) {
+      try {
+        await runOcrAndAnalyse(session.scanId)
+      } catch (err) {
+        setStage(null)
+        setPhase('idle')
+        setError(err instanceof Error ? err.message : 'OCR processing failed. Try clearer photos or type the text.')
+      }
+    }
   }
 
   function startOver() {
@@ -280,6 +316,13 @@ export function NewScanView() {
     setStage(null)
     setPhase('idle')
     setError(null)
+    setCompletedScanId(null)
+  }
+
+  function resetAll() {
+    startOver()
+    setImages(() => [])
+    setManualText('')
   }
 
   async function handleSubmit(event: React.FormEvent) {
@@ -293,16 +336,12 @@ export function NewScanView() {
       setError('Paste or type the ingredient list.')
       return
     }
-    if (!isSampleMode && typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setError('You appear to be offline. Reconnect to start the scan; your photos will stay here.')
       return
     }
     setPhase('running')
     setStage(mode === 'photos' ? 'uploading' : 'reading')
-    if (isSampleMode) {
-      runSampleSimulation()
-      return
-    }
     try {
       await runLiveScan()
     } catch (err) {
@@ -311,6 +350,10 @@ export function NewScanView() {
       setStage(null)
       setPhase('idle')
       setImages((prev) => prev.map((img) => ({ ...img, upload: { status: 'queued', progress: 0 } })))
+      if (err instanceof ApiError && err.code === 'auth_required_after_limit') {
+        router.push('/auth?reason=limit&next=/scan')
+        return
+      }
       setError(err instanceof Error ? err.message : 'Something went wrong starting the scan.')
     }
   }
@@ -322,12 +365,9 @@ export function NewScanView() {
   const uploadedCount = images.filter((img) => img.upload.status === 'done').length
   const failedCount = images.filter((img) => img.upload.status === 'failed').length
 
-  // The scan pauses for review after identification, so progress here covers the steps up to that point.
-  const preReviewStages = visibleStages.filter((s) => ['uploading', 'reading', 'identifying'].includes(s.id))
-  const preReviewIndex = stage ? preReviewStages.findIndex((s) => s.id === stage) : -1
-  const stageFraction = stage === 'uploading' ? uploadFraction : 0.5
+  const stageFraction = stage === 'uploading' ? uploadFraction : 0.65
   const overallPercent =
-    preReviewIndex < 0 ? 0 : Math.round(((preReviewIndex + stageFraction) / preReviewStages.length) * 100)
+    activeIndex < 0 ? 0 : Math.min(99, Math.round(((activeIndex + stageFraction) / visibleStages.length) * 100))
   const stageLabel = visibleStages[activeIndex]?.label ?? null
 
   const categoryLabel = category === 'auto' ? 'Auto-detect category' : CATEGORY_META[category].short
@@ -345,7 +385,33 @@ export function NewScanView() {
         description="Photograph the ingredient list, warnings and directions. Front-of-pack images are optional; logos and marketing claims are ignored."
       />
 
-      <form onSubmit={handleSubmit} className="grid gap-6 pb-32 lg:grid-cols-[1fr_20rem] lg:pb-0">
+      {authMe?.isAnonymous ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/40 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <Sparkles className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <span>
+              {authMe.scanCount >= authMe.freeScanLimit ? (
+                <strong className="text-foreground">You have used all {authMe.freeScanLimit} free guest scans.</strong>
+              ) : (
+                <>
+                  <strong className="text-foreground">
+                    {authMe.freeScanLimit - authMe.scanCount} of {authMe.freeScanLimit}
+                  </strong>{' '}
+                  free scans remaining without signing in.
+                </>
+              )}
+            </span>
+          </div>
+          <Link href="/auth?next=/scan" className="font-medium text-primary hover:underline">
+            Sign in / Create free account →
+          </Link>
+        </div>
+      ) : null}
+
+      {completedScanId ? (
+        <ReportView scanId={completedScanId} embedded onReset={resetAll} />
+      ) : (
+      <form onSubmit={handleSubmit} className="mx-auto flex w-full max-w-4xl flex-col gap-6 pb-32 lg:pb-0">
         <Card>
           <CardContent className="flex flex-col gap-8">
             <Tabs value={mode} onValueChange={(v) => setMode(v as Mode)}>
@@ -469,16 +535,73 @@ export function NewScanView() {
               onRetry={retryFailedUploads}
               onStartOver={startOver}
             />
+
+            {phase === 'running' ? (
+              <div
+                aria-live="polite"
+                className="animate-fade-up flex flex-col gap-4 rounded-xl border border-primary/30 bg-gradient-to-br from-primary/10 via-primary/5 to-transparent p-4 shadow-sm shadow-primary/10"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-8 items-center justify-center rounded-full bg-primary/15 text-primary">
+                      <Sparkles className="size-4 animate-pulse" aria-hidden="true" />
+                    </span>
+                    <div>
+                      <p className="text-sm font-semibold text-foreground">
+                        {stageLabel ?? 'Thinking…'}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        ScanExp AI is reading your label and checking the latest data
+                        <span className="ml-1 inline-flex gap-0.5 align-middle" aria-hidden="true">
+                          <span className="size-1 animate-bounce rounded-full bg-primary [animation-delay:-0.3s]" />
+                          <span className="size-1 animate-bounce rounded-full bg-primary [animation-delay:-0.15s]" />
+                          <span className="size-1 animate-bounce rounded-full bg-primary" />
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <span className="font-mono text-xs font-medium text-primary tabular-nums">
+                    {overallPercent}%
+                  </span>
+                </div>
+
+                <div className="relative h-2 w-full overflow-hidden rounded-full bg-primary/15">
+                  <div
+                    className="ai-shimmer-bar relative h-full overflow-hidden rounded-full bg-primary transition-[width] duration-300 ease-out"
+                    style={{ width: `${Math.max(8, overallPercent)}%` }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {visibleStages.map((s, idx) => {
+                    const done = activeIndex > idx
+                    const current = activeIndex === idx
+                    return (
+                      <span
+                        key={s.id}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors',
+                          done && 'border-primary/40 bg-primary/15 text-foreground',
+                          current && 'border-primary bg-background font-medium text-primary shadow-xs',
+                          !done && !current && 'border-border/70 bg-background/50 text-muted-foreground',
+                        )}
+                      >
+                        {done ? (
+                          <Check className="size-3 text-primary" aria-hidden="true" />
+                        ) : current ? (
+                          <Loader2 className="size-3 animate-spin text-primary" aria-hidden="true" />
+                        ) : (
+                          <span className="size-1.5 rounded-full bg-muted-foreground/50" aria-hidden="true" />
+                        )}
+                        {s.label}
+                      </span>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
           </CardContent>
         </Card>
-
-        <ScanProgress
-          stages={visibleStages}
-          activeIndex={activeIndex}
-          uploadPercent={uploadPercent}
-          uploadedCount={uploadedCount}
-          totalImages={images.length}
-        />
 
         <input
           ref={libraryInputRef}
@@ -508,6 +631,7 @@ export function NewScanView() {
           }}
         />
       </form>
+      )}
 
       <CameraCapture
         open={cameraOpen}

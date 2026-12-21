@@ -37,15 +37,22 @@ export function ImageSourcePicker({
         if (!disabled) onDropFiles(Array.from(e.dataTransfer.files))
       }}
       className={cn(
-        'flex flex-col items-center gap-4 rounded-xl border-2 border-dashed text-center transition-colors',
+        'group/drop flex flex-col items-center gap-4 rounded-xl border-2 border-dashed text-center transition-all duration-200 ease-out',
         hasImages ? 'p-3 md:p-4' : 'p-3 md:px-6 md:py-10',
-        dragging ? 'border-primary bg-accent' : 'border-border',
+        dragging
+          ? 'scale-[1.01] border-primary bg-accent/80 shadow-md shadow-primary/10'
+          : 'border-border hover:border-primary/40 hover:bg-muted/30',
         disabled && 'opacity-60',
       )}
     >
       {!hasImages ? (
         <div className="hidden flex-col items-center gap-2 md:flex">
-          <span className="flex size-11 items-center justify-center rounded-full bg-accent text-accent-foreground">
+          <span
+            className={cn(
+              'flex size-11 items-center justify-center rounded-full bg-accent text-accent-foreground transition-transform duration-200',
+              dragging ? 'scale-110' : 'group-hover/drop:-translate-y-0.5 group-hover/drop:scale-105',
+            )}
+          >
             <Upload className="size-5" aria-hidden="true" />
           </span>
           <p className="font-medium text-foreground">Drop label photos here, or paste from clipboard</p>
@@ -83,7 +90,7 @@ export function ImageSourcePicker({
       <p className="text-xs leading-relaxed text-pretty text-muted-foreground">
         {full
           ? `You've added the maximum of ${MAX_IMAGES} photos. Remove one to add another.`
-          : `Ingredients, warnings and directions · JPEG, PNG, HEIC or WebP · up to ${MAX_IMAGES} photos, 10 MB each`}
+          : `Ingredients, warnings and directions · JPEG, PNG or WebP · up to ${MAX_IMAGES} photos, 10 MB each`}
       </p>
     </div>
   )

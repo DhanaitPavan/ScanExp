@@ -1,13 +1,15 @@
 import type { ProblemDetail } from './types'
 
-const RAW_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? ''
+const RAW_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000'
 
 export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '')
 
 export const isApiConfigured = API_BASE_URL.length > 0
 
 // Session tokens are held in memory only; the blueprint forbids health data in local storage.
+// Primary session persistence uses HttpOnly cookies sent via credentials: 'include'.
 let sessionToken: string | null = null
+let sessionBootstrapPromise: Promise<void> | null = null
 
 export function setSessionToken(token: string | null) {
   sessionToken = token
@@ -15,6 +17,26 @@ export function setSessionToken(token: string | null) {
 
 export function getSessionToken() {
   return sessionToken
+}
+
+async function bootstrapAnonymousSession() {
+  if (!isApiConfigured) return
+  if (!sessionBootstrapPromise) {
+    sessionBootstrapPromise = (async () => {
+      const response = await fetch(buildUrl('/v1/auth/session'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      })
+      if (response.ok) {
+        const data = (await response.json()) as { token?: string }
+        if (data.token) setSessionToken(data.token)
+      }
+    })().finally(() => {
+      sessionBootstrapPromise = null
+    })
+  }
+  await sessionBootstrapPromise
 }
 
 export class ApiError extends Error {
@@ -55,7 +77,11 @@ export function buildUrl(path: string, query?: RequestOptions['query']) {
   return url.toString()
 }
 
-export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+export async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {},
+  _retried = false,
+): Promise<T> {
   const { body, idempotencyKey, query, headers, ...init } = options
   const requestHeaders = new Headers(headers)
   requestHeaders.set('Accept', 'application/json')
@@ -67,9 +93,15 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   const response = await fetch(buildUrl(path, query), {
     ...init,
+    credentials: 'include',
     headers: requestHeaders,
     body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
   })
+
+  if (response.status === 401 && !_retried && !path.startsWith('/v1/auth/session')) {
+    await bootstrapAnonymousSession()
+    return apiRequest<T>(path, options, true)
+  }
 
   if (!response.ok) {
     let problem: ProblemDetail = { title: response.statusText || 'Request failed', status: response.status }

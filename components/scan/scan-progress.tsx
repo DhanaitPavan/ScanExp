@@ -82,7 +82,7 @@ export function ScanProgress({
           })}
         </ol>
         <p className="mt-4 border-t border-border pt-4 text-xs leading-relaxed text-muted-foreground">
-          The scan pauses after identifying ingredients so you can correct anything the scanner misread.
+          Each stage updates live as your label is read and analyzed by AI.
         </p>
       </CardContent>
     </Card>

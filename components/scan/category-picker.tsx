@@ -30,7 +30,7 @@ export function CategoryPicker({
           return (
             <label
               key={option.value}
-              className="group relative flex min-h-16 cursor-pointer items-center gap-3 rounded-lg border border-border p-3 transition-colors hover:bg-muted has-checked:border-primary has-checked:bg-accent has-focus-visible:ring-3 has-focus-visible:ring-ring/50 has-disabled:cursor-not-allowed has-disabled:opacity-60"
+              className="group relative flex min-h-16 cursor-pointer items-center gap-3 rounded-xl border border-border p-3 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-primary/40 hover:bg-muted/70 hover:shadow-xs has-checked:border-primary has-checked:bg-accent/90 has-checked:shadow-xs has-checked:ring-1 has-checked:ring-primary/30 has-focus-visible:ring-3 has-focus-visible:ring-ring/50 has-disabled:cursor-not-allowed has-disabled:opacity-60"
             >
               <input
                 type="radio"
@@ -42,7 +42,7 @@ export function CategoryPicker({
               />
               <span
                 aria-hidden="true"
-                className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-foreground transition-colors group-has-checked:border-primary group-has-checked:bg-primary group-has-checked:text-primary-foreground"
+                className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-foreground transition-all duration-200 group-hover:scale-105 group-has-checked:scale-105 group-has-checked:border-primary group-has-checked:bg-primary group-has-checked:text-primary-foreground"
               >
                 <Icon className="size-4" />
               </span>
@@ -52,7 +52,7 @@ export function CategoryPicker({
               </span>
               <Check
                 aria-hidden="true"
-                className="absolute top-2 right-2 hidden size-3.5 text-primary group-has-checked:block"
+                className="animate-in zoom-in-75 duration-150 absolute top-2 right-2 hidden size-3.5 text-primary group-has-checked:block"
               />
             </label>
           )
