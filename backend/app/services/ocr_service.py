@@ -23,16 +23,13 @@ from app.pipeline.segmentation import (
     segment_lines_with_dedup,
 )
 from app.pipeline.vision_ocr import extract_with_vision_llm, repair_ocr_text_with_llm
+from app.services.retention import processed_preview_key
 from app.services.sse import broker
 from app.services.storage import StorageBackend
 
 logger = get_logger("scanexp.ocr_service")
 
 NEAR_DUPLICATE_DHASH_THRESHOLD = 4
-
-
-def processed_preview_key(storage_key: str) -> str:
-    return f"{storage_key}.preview.png"
 
 
 @dataclass

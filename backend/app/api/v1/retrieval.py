@@ -14,6 +14,7 @@ from app.pipeline.ingredient_catalog import CATALOG_BY_ID
 from app.retrieval.base import RetrievedPassage, SourceQuery
 from app.retrieval.orchestrator import IngredientEvidenceBundle, RetrievalOrchestrator
 from app.retrieval.rag import RagContextBuilder
+from app.services.rate_limit import limit_retrieval_requests
 from app.schemas.report import Reference
 from app.schemas.retrieval import (
     RagContextSchema,
@@ -111,7 +112,11 @@ async def list_retrieval_sources(
     )
 
 
-@router.post("/ingredients/{canonical_id}", response_model=RetrieveIngredientResponse)
+@router.post(
+    "/ingredients/{canonical_id}",
+    response_model=RetrieveIngredientResponse,
+    dependencies=[Depends(limit_retrieval_requests)],
+)
 async def retrieve_ingredient_evidence(
     canonical_id: str,
     body: RetrieveIngredientRequest,
@@ -159,7 +164,11 @@ async def retrieve_ingredient_evidence(
     return _bundle_to_response(bundle, query_text=body.query_text, rag_builder=RagContextBuilder())
 
 
-@router.post("/scans/{scan_id}", response_model=RetrieveScanResponse)
+@router.post(
+    "/scans/{scan_id}",
+    response_model=RetrieveScanResponse,
+    dependencies=[Depends(limit_retrieval_requests)],
+)
 async def retrieve_scan_evidence(
     scan_id: str,
     body: RetrieveScanRequest,

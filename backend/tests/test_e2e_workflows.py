@@ -446,7 +446,10 @@ async def test_cross_user_privacy_and_access_controls(env):
 @pytest.mark.asyncio
 async def test_direct_chat_workflow(env):
     client, app, settings, _tmp_dir = env
-    app.dependency_overrides[get_settings] = lambda: settings.model_copy(update={"llm_provider": "none"})
+    # Live retrieval off: this test must not call real external sources.
+    app.dependency_overrides[get_settings] = lambda: settings.model_copy(
+        update={"llm_provider": "none", "retrieval_enabled_live": False}
+    )
     token = (await client.post("/v1/auth/session")).json()["token"]
     headers = {"Authorization": f"Bearer {token}"}
 

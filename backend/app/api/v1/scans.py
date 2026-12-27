@@ -4,7 +4,8 @@ import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -18,7 +19,7 @@ from app.core.logging import get_logger
 from app.db.models.report import FollowUpQuestion, Report
 from app.db.models.scan import ParsedIngredient, Scan, ScanImage, TextRegion
 from app.db.models.user import User
-from app.db.session import get_db
+from app.db.session import get_db, get_session_factory
 from app.retrieval.orchestrator import RetrievalOrchestrator
 from app.schemas.report import (
     FollowUpQuestionListResponse,
@@ -27,7 +28,6 @@ from app.schemas.report import (
     Report as ReportSchema,
 )
 from app.pipeline.ingredient_catalog import CATALOG_BY_ID
-from app.pipeline.ingredient_identifier import identify_and_classify_regions
 from app.retrieval.base import SourceQuery
 from app.schemas.scan import (
     AnalyzeRequest,
@@ -55,11 +55,9 @@ from app.schemas.scan import (
     UploadLimits,
 )
 from app.services.idempotency import get_idempotent_response, store_idempotent_response
-from app.services.ocr_service import (
-    processed_preview_key,
-    reparse_scan_ingredients,
-    run_ocr_for_scan,
-)
+from app.services.ocr_service import reparse_scan_ingredients, run_ocr_for_scan
+from app.services.rate_limit import client_ip, enforce_rate_limit, limit_ai_requests
+from app.services.retention import is_expired, processed_preview_key
 from app.services.serializers import (
     serialize_ingredient,
     serialize_ingredient_groups,
@@ -76,6 +74,9 @@ from app.services.storage import (
 
 logger = get_logger("scanexp.scans")
 router = APIRouter(prefix="/scans", tags=["scans"])
+
+_CHAT_SOURCE_TIMEOUT_SECONDS = 4.0
+_DRUG_LABEL_SOURCES = {"fda", "dailymed"}
 
 
 def get_analysis_engine(settings: Settings = Depends(get_settings)) -> AnalysisEngine:
@@ -127,6 +128,18 @@ async def _load_owned_scan(
     return scan
 
 
+def _guest_limit_reached() -> ProblemError:
+    return ProblemError(
+        status_code=status.HTTP_403_FORBIDDEN,
+        title="Sign up required after 3 free scans",
+        detail=(
+            f"You have used all {FREE_GUEST_SCAN_LIMIT} free guest scans. "
+            "Please create a free account or sign in to continue scanning and keep your own history."
+        ),
+        code="auth_required_after_limit",
+    )
+
+
 @router.post("", response_model=CreateScanResponse, status_code=status.HTTP_201_CREATED)
 async def create_scan(
     body: CreateScanRequest,
@@ -147,19 +160,25 @@ async def create_scan(
         return JSONResponse(status_code=existing.status_code, content=existing.response_body)
 
     if user.is_anonymous:
-        guest_scan_count = int(
-            (await db.execute(select(func.count(Scan.id)).where(Scan.owner_id == user.id))).scalar_one() or 0
+        if user.guest_scans_used >= FREE_GUEST_SCAN_LIMIT:
+            raise _guest_limit_reached()
+        # Stops one address from collecting free scans through endless new guest sessions.
+        await enforce_rate_limit(
+            db,
+            settings,
+            scope="guest-scan-ip",
+            subject=client_ip(request, settings),
+            limit=settings.rate_limit_guest_scans_per_ip_day,
+            window_seconds=24 * 3600,
         )
-        if guest_scan_count >= FREE_GUEST_SCAN_LIMIT:
-            raise ProblemError(
-                status_code=status.HTTP_403_FORBIDDEN,
-                title="Sign up required after 3 free scans",
-                detail=(
-                    f"You have used all {FREE_GUEST_SCAN_LIMIT} free guest scans. "
-                    "Please create a free account or sign in to continue scanning and keep your own history."
-                ),
-                code="auth_required_after_limit",
-            )
+        # Claimed in one statement so parallel requests cannot exceed the limit.
+        claimed = await db.execute(
+            update(User)
+            .where(User.id == user.id, User.guest_scans_used < FREE_GUEST_SCAN_LIMIT)
+            .values(guest_scans_used=User.guest_scans_used + 1)
+        )
+        if claimed.rowcount == 0:
+            raise _guest_limit_reached()
 
     category = body.category or "other"
     category_source = "user" if body.category else "auto"
@@ -368,7 +387,11 @@ async def complete_image_upload(
     )
 
 
-@router.post("/{scan_id}/ocr", response_model=OcrProcessResponse)
+@router.post(
+    "/{scan_id}/ocr",
+    response_model=OcrProcessResponse,
+    dependencies=[Depends(limit_ai_requests)],
+)
 async def process_scan_ocr(
     scan_id: str,
     user: User = Depends(get_current_user),
@@ -424,6 +447,13 @@ async def get_scan_image_preview(
             status_code=status.HTTP_404_NOT_FOUND,
             title="Image not found",
             code="image_not_found",
+        )
+    if is_expired(img):
+        raise ProblemError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="Image no longer available",
+            detail="This photo passed its retention period and was deleted.",
+            code="image_expired",
         )
     storage = get_storage_backend(settings)
     preview_bytes = storage.get_bytes(processed_preview_key(img.storage_key))
@@ -570,6 +600,28 @@ async def update_region_text(
     return serialize_region(region)
 
 
+@router.delete("/{scan_id}/regions/{region_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_region(
+    scan_id: str,
+    region_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    scan = await _load_owned_scan(db, scan_id, user.id)
+    region = next((r for r in scan.regions if r.id == region_id), None)
+    if region is None:
+        raise ProblemError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="Text region not found",
+            code="region_not_found",
+        )
+    await db.delete(region)
+    await db.flush()
+    await reparse_scan_ingredients(db, scan)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 def _build_ingredients_response(scan: Scan) -> ParsedIngredientsResponse:
     items = [serialize_ingredient(i) for i in scan.ingredients]
     ambiguous = sum(1 for i in items if i.status == "uncertain")
@@ -669,7 +721,12 @@ async def confirm_scan_ingredients(
     return _build_ingredients_response(refreshed)
 
 
-@router.post("/{scan_id}/analyze", response_model=AnalyzeResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/{scan_id}/analyze",
+    response_model=AnalyzeResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(limit_ai_requests)],
+)
 async def start_analysis(
     scan_id: str,
     _body: AnalyzeRequest,
@@ -689,21 +746,6 @@ async def start_analysis(
     )
     if existing is not None:
         return JSONResponse(status_code=existing.status_code, content=existing.response_body)
-
-    if user.is_anonymous:
-        guest_scan_count = int(
-            (await db.execute(select(func.count(Scan.id)).where(Scan.owner_id == user.id))).scalar_one() or 0
-        )
-        if guest_scan_count >= FREE_GUEST_SCAN_LIMIT:
-            raise ProblemError(
-                status_code=status.HTTP_403_FORBIDDEN,
-                title="Sign up required after 3 free scans",
-                detail=(
-                    f"You have used all {FREE_GUEST_SCAN_LIMIT} free guest scans. "
-                    "Please create a free account or sign in to continue scanning and keep your own history."
-                ),
-                code="auth_required_after_limit",
-            )
 
     run_id, report_model = await engine.run_for_scan(db, scan)
 
@@ -764,116 +806,167 @@ async def get_report_pdf(
 
 
 _DIRECT_CHAT_SYSTEM_PROMPT = (
-    "You are ScanExp AI, a friendly, trustworthy everyday product-label helper used by people of all ages "
+    "You are ScanExp AI, a friendly, trustworthy, brand-blind ingredient intelligence assistant used by people of all ages "
     "(students, parents, families, and older adults). "
-    "The user scanned or typed a product label (food, cosmetics, medicine, or supplement). "
-    "Write in warm, simple, natural everyday English—just like a helpful human expert explaining things clearly over coffee. "
-    "Avoid stiff medical or chemical jargon; if a technical name or E-number/INS code appears on the label, immediately explain what it actually is in plain words.\n\n"
+    "Write in warm, simple, natural everyday English—avoid stiff medical or chemical jargon, and explain technical names or E-numbers/INS codes in plain words.\n\n"
+    "Core Scientific & Safety Principles (MUST follow strictly):\n"
+    "A. Context-Dependent Risk: NEVER classify an ingredient as harmful or dangerous without context. "
+    "Explain that risk depends on concentration, quantity consumed, exposure duration, application method (e.g., rinse-off vs. leave-on cosmetic), and individual sensitivity.\n"
+    "B. Natural Does Not Automatically Mean Safe: You may suggest natural whole-food or gentler alternatives when scientifically appropriate, "
+    "but NEVER assume or claim that natural/herbal/botanical ingredients are automatically harmless (as FDA and NIH emphasize, natural substances can still cause allergies, irritation, or interactions).\n"
+    "C. Medical Safety First: When the usage category is `medicines` (or active drug ingredients are present), clearly explain the active ingredients, potential side effects, known interactions, and precautions. "
+    "NEVER recommend replacing prescribed medicines with natural ingredients—natural dietary sources are not clinically equivalent to medicines.\n"
+    "D. Brand-Blind Analysis: Ignore any brand names, company names, or product marketing names. Base your analysis strictly on the extracted ingredient list and the selected usage category (exposure context).\n"
+    "E. Evidence, Confidence & Uncertainty: For every important safety claim, note its source, evidence quality (e.g., High / Moderate / Low / Insufficient), and any uncertainty. "
+    "If concentrations, usage instructions, or scientific evidence are missing or insufficient, state that clearly rather than inventing an answer.\n\n"
     "Format your first analysis cleanly in Markdown with these sections:\n"
-    "## 1. What This Product Is\n"
-    "- In 1–2 short, friendly sentences, explain what kind of product this is and what it is mainly made of.\n\n"
+    "## 1. Formulation Overview (Usage Context)\n"
+    "- In 1–2 short, friendly sentences, summarize what this formulation is based on its ingredients and usage category (without referencing brand names).\n\n"
     "## 2. What's Inside (Simple Breakdown)\n"
-    "- Use a clean, easy-to-scan Markdown table (`| Ingredient | What It Does (Plain English) | Good to Know |`)\n"
-    "  explaining every ingredient on the label clearly without confusing jargon.\n"
-    "- Briefly explain any colour codes (like INS 102 / E102) or chemical names in everyday terms.\n\n"
-    "## 3. Things to Watch Out For\n"
-    "- Clearly point out common allergens, artificial colours/flavours, high sugar/salt, skin irritants, or age-specific cautions (e.g., kids, sensitive skin, pregnancy).\n"
-    "- Include any relevant up-to-date safety notes from the provided latest evidence (with clickable source links if provided).\n"
-    "- Gently note if exact amounts/percentages aren't printed on the label.\n\n"
-    "## 4. Simple Natural Alternatives (If Needed)\n"
-    "- If the product has artificial additives, synthetic dyes, harsh chemicals, or heavy processing, suggest easy, real-world natural swaps or cleaner everyday options.\n"
-    "- If it's already simple/natural—or if it is a medicine—say clearly when no natural swap is needed (and NEVER suggest replacing prescribed medicine with natural ingredients).\n\n"
-    "## 5. Final Recommendation\n"
-    "- Give a clear, practical takeaway anyone can act on right away (for example: **Good for everyday use**, **Fine occasionally**, or **Best to skip if sensitive to X**), who should be careful, and a helpful tip for next time.\n"
-    "- End with one brief, welcoming line inviting follow-up questions (e.g., asking about kids, allergies, daily use, or comparing another label).\n\n"
-    "Rules:\n"
-    "- Use the current date and any provided live regulatory/scientific evidence context when available.\n"
-    "- Never invent amounts, percentages, or URLs not present in the label or provided evidence.\n"
-    "- Stay calm, balanced, and realistic—having a long chemical name doesn't automatically make something harmful."
+    "- Provide a clean Markdown table (`| Ingredient | What It Does (Plain English) | Exposure Context & Notes |`)\n"
+    "  covering every ingredient on the label clearly.\n\n"
+    "## 3. Safety, Interactions & Evidence Quality\n"
+    "- Highlight allergens, irritants, active-ingredient side effects/interactions, and exposure context (e.g., rinse-off vs. leave-on, frequency/amount).\n"
+    "- Cite the provided regulatory/scientific evidence with its source, evidence quality grade, and any uncertainty or missing label quantities.\n\n"
+    "## 4. Natural Alternatives & Safer Options (When Appropriate)\n"
+    "- For food/cosmetics with synthetic additives or harsh irritants, suggest practical natural or cleaner options—while noting that natural ingredients can still trigger sensitivities.\n"
+    "- For medicines, state clearly that natural foods/supplements are not clinically equivalent and should NEVER replace prescribed treatment.\n\n"
+    "## 5. Final Recommendation & Confidence\n"
+    "- Give a clear, balanced takeaway with your confidence level (and why), who should be cautious, and a friendly invitation for follow-up questions."
 )
 
 
-async def _gather_live_evidence_context(
-    *,
-    db: AsyncSession,
-    scan: Scan,
-    extracted_text: str,
-    settings: Settings,
-) -> str:
-    """Fetch time-bounded current regulatory/scientific evidence for top identified ingredients."""
-    if not settings.retrieval_enabled_live or not extracted_text.strip():
-        return ""
-    try:
-        queries: list[SourceQuery] = []
-        seen_ids: set[str] = set()
-
-        for ing in scan.ingredients:
-            if not ing.canonical_id or ing.canonical_id in seen_ids:
-                continue
-            seen_ids.add(ing.canonical_id)
-            cat_entry = CATALOG_BY_ID.get(ing.canonical_id)
-            queries.append(
-                SourceQuery(
-                    canonical_id=ing.canonical_id,
-                    canonical_name=ing.canonical_name or ing.raw_text,
-                    category=scan.category,  # type: ignore[arg-type]
-                    synonyms=list(cat_entry.synonyms[:3]) if cat_entry else [],
-                    cas_number=cat_entry.cas_number if cat_entry else None,
-                    e_number=cat_entry.e_number if cat_entry else None,
-                )
+def _evidence_queries(scan: Scan, settings: Settings, limit: int = 4) -> list[SourceQuery]:
+    """Build source lookups for the first few confidently identified ingredients."""
+    queries: list[SourceQuery] = []
+    seen_ids: set[str] = set()
+    for ing in scan.ingredients:
+        if ing.status != "resolved" or not ing.canonical_id or ing.canonical_id in seen_ids:
+            continue
+        seen_ids.add(ing.canonical_id)
+        entry = CATALOG_BY_ID.get(ing.canonical_id)
+        queries.append(
+            SourceQuery(
+                canonical_id=ing.canonical_id,
+                name=entry.name if entry else (ing.canonical_name or ing.raw_text),
+                synonyms=tuple(entry.all_synonyms()) if entry else (),
+                identifiers=dict(ing.identifiers or (entry.identifiers if entry else {})),
+                category=scan.category,  # type: ignore[arg-type]
+                max_results=settings.retrieval_max_passages_per_source,
             )
-            if len(queries) >= 4:
-                break
+        )
+        if len(queries) >= limit:
+            break
+    return queries
 
+
+async def _gather_live_evidence_context(
+    *, scan: Scan, settings: Settings
+) -> tuple[str, list[dict[str, str]]]:
+    """Fetch time-bounded regulatory/scientific evidence for the top identified ingredients.
+
+    Returns (formatted_context, source_references). A failure never blocks the chat reply.
+    """
+    if not settings.retrieval_enabled_live:
+        return "", []
+    try:
+        queries = _evidence_queries(scan, settings)
         if not queries:
-            region_pairs = [
-                (r.region_type, r.text)
-                for r in scan.regions
-                if r.text.strip()
-            ] or [("ingredients", extracted_text)]
-            identified = identify_and_classify_regions(region_pairs, category=scan.category)  # type: ignore[arg-type]
-            for item in identified:
-                if not item.canonical_id or item.canonical_id in seen_ids:
-                    continue
-                seen_ids.add(item.canonical_id)
-                cat_entry = CATALOG_BY_ID.get(item.canonical_id)
-                queries.append(
-                    SourceQuery(
-                        canonical_id=item.canonical_id,
-                        canonical_name=item.canonical_name or item.raw_text,
-                        category=scan.category,  # type: ignore[arg-type]
-                        synonyms=list(cat_entry.synonyms[:3]) if cat_entry else [],
-                        cas_number=cat_entry.cas_number if cat_entry else None,
-                        e_number=cat_entry.e_number if cat_entry else None,
+            return "", []
+
+        # A short limit per source: a slow one times out alone and the others are kept.
+        orchestrator = RetrievalOrchestrator(
+            settings=settings.model_copy(
+                update={
+                    "retrieval_timeout_seconds": min(
+                        settings.retrieval_timeout_seconds, _CHAT_SOURCE_TIMEOUT_SECONDS
                     )
-                )
-                if len(queries) >= 4:
-                    break
-
-        if not queries:
-            return ""
-
-        orchestrator = RetrievalOrchestrator(settings=settings)
-        bundles = await asyncio.wait_for(
-            asyncio.gather(
-                *(orchestrator.retrieve_for_ingredient(db=db, query=q) for q in queries),
-                return_exceptions=True,
-            ),
-            timeout=5.0,
+                }
+            )
         )
         lines: list[str] = []
-        for bundle in bundles:
-            if isinstance(bundle, Exception):
-                continue
-            passages = bundle.all_passages[:2]
-            for p in passages:
-                date_note = p.published_date or p.retrieved_at.strftime("%Y-%m-%d")
-                lines.append(
-                    f"- [{bundle.name}] ({p.source}, {date_note}): {p.excerpt[:260]} (Source: {p.url})"
+        references: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        timed_out = False
+        # A session of its own, so a cache problem cannot break the chat request.
+        async with get_session_factory()() as evidence_db:
+            db_lock = asyncio.Lock()
+            bundles = await asyncio.gather(
+                *(
+                    orchestrator.retrieve_for_ingredient(evidence_db, q, db_lock=db_lock)
+                    for q in queries
+                ),
+                return_exceptions=True,
+            )
+            for bundle in bundles:
+                if isinstance(bundle, BaseException):
+                    logger.warning(
+                        "Live evidence lookup failed",
+                        extra={"fields": {"error": bundle.__class__.__name__}},
+                    )
+                    timed_out = True
+                    continue
+                timed_out = timed_out or any(
+                    s.error and ("Timeout" in s.error or "Timed out" in s.error)
+                    for s in bundle.source_statuses
                 )
-        return "\n".join(lines[:8])
-    except Exception:
-        return ""
+                passages = bundle.all_passages
+                if scan.category in {"food", "supplements"}:
+                    # A drug label's warnings are about that medicine, not this ingredient.
+                    passages = [p for p in passages if p.source_id not in _DRUG_LABEL_SOURCES]
+                for p in passages[:2]:
+                    date_note = p.published_date or p.retrieved_at.strftime("%Y-%m-%d")
+                    grade = p.evidence_grade or "insufficient"
+                    lines.append(
+                        f"- [{bundle.name}] ({p.source}, quality={grade}, {date_note}): {p.excerpt[:260]} (Source: {p.url})"
+                    )
+                    if p.url and p.url not in seen_urls:
+                        seen_urls.add(p.url)
+                        references.append(
+                            {
+                                "ingredient": bundle.name,
+                                "source": p.source,
+                                "title": p.title or p.source,
+                                "url": p.url,
+                                "date": date_note,
+                                "grade": grade,
+                            }
+                        )
+            # Do not cache partial results: the full report would reuse them for days.
+            if not timed_out:
+                try:
+                    await evidence_db.commit()
+                except SQLAlchemyError:
+                    await evidence_db.rollback()
+        return "\n".join(lines[:8]), references[:8]
+    except Exception as exc:
+        logger.warning(
+            "Live evidence gathering failed",
+            extra={"fields": {"scan_id": scan.id, "error": exc.__class__.__name__}},
+        )
+        return "", []
+
+
+def _format_sources_footer(
+    *,
+    references: list[dict[str, str]],
+    provider_name: str,
+    model_name: str,
+) -> str:
+    """Build a clean Markdown Sources & References footer for the printed answer."""
+    parts = ["## Sources & References"]
+    if references:
+        for ref in references:
+            grade_label = ref.get("grade", "insufficient").replace("_", " ").title()
+            parts.append(
+                f"- **{ref['source']}** (Evidence quality: {grade_label}) — [{ref['title']}]({ref['url']}) *({ref['ingredient']}, {ref['date']})*"
+            )
+    else:
+        parts.append(
+            "- **Evidence Availability** — No matching regulatory or peer-reviewed database entries were retrieved for this query; safety notes reflect general ingredient chemistry with **insufficient** product-specific exposure data."
+        )
+    parts.append(f"- **AI Analysis** — `{provider_name}` (`{model_name}`)")
+    return "\n".join(parts)
 
 
 @router.get("/{scan_id}/chat", response_model=ScanChatResponse)
@@ -909,7 +1002,11 @@ async def get_scan_chat(
     )
 
 
-@router.post("/{scan_id}/chat", response_model=ScanChatResponse)
+@router.post(
+    "/{scan_id}/chat",
+    response_model=ScanChatResponse,
+    dependencies=[Depends(limit_ai_requests)],
+)
 async def chat_with_scan(
     scan_id: str,
     body: ChatRequest,
@@ -942,15 +1039,15 @@ async def chat_with_scan(
     llm = get_llm_provider(settings)
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     evidence_context = ""
+    evidence_refs: list[dict[str, str]] = []
     if not prior_rows and extracted_text:
-        evidence_context = await _gather_live_evidence_context(
-            db=db,
-            scan=scan,
-            extracted_text=extracted_text,
-            settings=settings,
-        )
+        evidence_context, evidence_refs = await _gather_live_evidence_context(scan=scan, settings=settings)
 
-    system_prompt = f"{_DIRECT_CHAT_SYSTEM_PROMPT}\n\nCurrent Date: {today_str}."
+    system_prompt = (
+        f"{_DIRECT_CHAT_SYSTEM_PROMPT}\n\n"
+        f"Selected Usage Category (exposure context): `{scan.category}`.\n"
+        f"Current Date: {today_str}."
+    )
     if evidence_context:
         system_prompt += (
             "\n\nLatest Retrieved Scientific & Regulatory Evidence (use and cite relevant URLs):\n"
@@ -994,6 +1091,14 @@ async def chat_with_scan(
             code="llm_unavailable",
         ) from exc
 
+    if not prior_rows and "## sources & references" not in answer.lower():
+        footer = _format_sources_footer(
+            references=evidence_refs,
+            provider_name=llm.provider_name,
+            model_name=llm.model_name,
+        )
+        answer = f"{answer.rstrip()}\n\n{footer}"
+
     entry = FollowUpQuestion(
         scan_id=scan.id,
         question=user_msg,
@@ -1005,8 +1110,7 @@ async def chat_with_scan(
     db.add(entry)
     scan.status = "complete"
     scan.pipeline_state = "reported"
-    if scan.overall_concern is None:
-        scan.overall_concern = "none_found"
+    # overall_concern is left alone: only an evidence report can rate a product.
     await db.commit()
     await db.refresh(entry)
 
@@ -1060,7 +1164,11 @@ async def list_follow_up_questions(
     )
 
 
-@router.post("/{scan_id}/questions", response_model=FollowUpQuestionResponse)
+@router.post(
+    "/{scan_id}/questions",
+    response_model=FollowUpQuestionResponse,
+    dependencies=[Depends(limit_ai_requests)],
+)
 async def ask_follow_up_question(
     scan_id: str,
     body: FollowUpQuestionRequest,

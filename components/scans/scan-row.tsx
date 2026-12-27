@@ -13,6 +13,12 @@ export function scanHref(scan: ScanSummary) {
 
 export function ScanStatusCell({ scan }: { scan: ScanSummary }) {
   if (scan.status === 'complete' && scan.overallConcern) return <ConcernBadge level={scan.overallConcern} size="sm" />
+  if (scan.status === 'complete')
+    return (
+      <span className="inline-flex h-6 items-center rounded-full border border-border bg-muted px-2 text-xs font-medium text-muted-foreground">
+        Not rated
+      </span>
+    )
   if (scan.status === 'needs_input')
     return (
       <span className="inline-flex h-6 items-center rounded-full border border-warning/50 bg-warning/15 px-2 text-xs font-medium text-warning-foreground">

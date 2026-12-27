@@ -19,6 +19,10 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     is_anonymous: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     locale: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
     retention_days: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    # Only ever increases, so deleting a scan does not hand a guest another free one.
+    guest_scans_used: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
 
     sessions: Mapped[list["UserSession"]] = relationship(
         back_populates="user",

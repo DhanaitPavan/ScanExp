@@ -1,0 +1,152 @@
+{\rtf1\ansi\deff0
+{\fonttbl{\f0\fswiss Calibri;}{\f1\fmodern Consolas;}}
+{\colortbl ;\red20\green25\blue35;\red16\green120\blue85;\red90\green100\blue115;\red245\green247\blue250;}
+
+\pard\sa160\sl276\slmult1\cf2\b\fs38 ScanExp Complete Codebase: Line-by-Line Engineering Guide\b0\cf1\fs22\par
+\pard\sa200\sl276\slmult1\cf3\i Detailed line-by-line explanation of AI/ML Computer Vision, OCR, LLM Integration, Databases, FastAPI APIs, Security, and Scientific Retrieval — why each function is used and the logic behind every line.\i0\cf1\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 PART 1: AI, ML & Computer Vision (backend/app/pipeline/image_processing.py)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why it is used:\b0\line
+Phone photos of product labels have shadows, curved surfaces, glare, rotated EXIF orientation, and accidental duplicate shots. Before OCR or Vision AI sees any image, this module validates safety (prevents decompression bombs), strips private GPS/EXIF metadata, computes perceptual hashes to skip duplicates, scores image quality, flattens lighting shadows, and sharpens text in LAB color space.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+def compute_dhash(gray: np.ndarray, hash_size: int = 8) -> str:\line
+    resized = cv2.resize(gray, (hash_size + 1, hash_size), interpolation=cv2.INTER_AREA)\line
+    diff = resized[:, 1:] > resized[:, :-1]\line
+    bits = diff.flatten().astype(np.uint8)\line
+    value = 0\line
+    for bit in bits:\line
+        value = (value << 1) | int(bit)\line
+    return f"\{value:0\{hash_size * hash_size // 4\}x\}"\line
+\line
+def hamming_distance(hash_a: str, hash_b: str) -> int:\line
+    if len(hash_a) != len(hash_b):\line
+        return 999\line
+    return bin(int(hash_a, 16) ^ int(hash_b, 16)).count("1")\par
+\cb1\f0\fs22
+\pard\sa160\sl276\slmult1\b Line-by-Line Logic:\b0\line
+1. \b cv2.resize(gray, (9, 8), INTER_AREA):\b0  Shrinks the grayscale image to 9x8 pixels using area averaging so minor camera shake or resolution differences disappear.\line
+2. \b diff = resized[:, 1:] > resized[:, :-1]:\b0  Compares each pixel to its left neighbor, producing an 8x8 (64-bit) boolean grid of brightness gradients.\line
+3. \b bits = diff.flatten().astype(np.uint8):\b0  Flattens the 2D grid into 64 sequential bits.\line
+4. \b value = (value << 1) | int(bit):\b0  Shifts bits left and packs all 64 bits into one integer, returned as a 16-char hex fingerprint.\line
+5. \b hamming_distance:\b0  XORs two 64-bit hashes (\cf2 ^\cf1 ) and counts differing bits (\cf2 .count("1")\cf1 ). Distance \cf2 <= 4\cf1  means visually identical photos.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+def _normalize_illumination(gray: np.ndarray) -> np.ndarray:\line
+    ksize = max(31, (min(gray.shape[:2]) // 18) | 1)\line
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))\line
+    background = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)\line
+    background = cv2.GaussianBlur(background, (0, 0), sigmaX=max(7.0, ksize / 4.0))\line
+    background = np.clip(background, 1, 255).astype(np.uint8)\line
+    return cv2.divide(gray, background, scale=255)\line
+\line
+def _prepare_vision_jpeg(clean_rgb: Image.Image, flags: list[str]) -> bytes:\line
+    vision_img = clean_rgb\line
+    if max(clean_rgb.size) > 2048:\line
+        vision_img = clean_rgb.copy()\line
+        vision_img.thumbnail((2048, 2048), Image.Resampling.LANCZOS)\line
+    bgr = cv2.cvtColor(np.array(vision_img), cv2.COLOR_RGB2BGR)\line
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)\line
+    l_chan, a_chan, b_chan = cv2.split(lab)\line
+    clip = 2.4 if any(f in flags for f in ("low_contrast", "dark", "glare")) else 1.5\line
+    l_enhanced = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8)).apply(l_chan)\line
+    l_blur = cv2.GaussianBlur(l_enhanced, (0, 0), sigmaX=0.9)\line
+    l_sharp = cv2.addWeighted(l_enhanced, 1.22, l_blur, -0.22, 0)\line
+    merged = cv2.cvtColor(cv2.merge((l_sharp, a_chan, b_chan)), cv2.COLOR_LAB2BGR)\line
+    ok, encoded = cv2.imencode(".jpg", merged, [int(cv2.IMWRITE_JPEG_QUALITY), 92])\line
+    return encoded.tobytes()\par
+\cb1\f0\fs22
+\pard\sa200\sl276\slmult1\b Line-by-Line Logic:\b0\line
+1. \b ksize = max(31, (min(...) // 18) | 1):\b0  Computes an odd kernel size larger than text strokes so morphological closing erases letters and leaves only the paper's lighting gradient.\line
+2. \b GaussianBlur + np.clip(background, 1, 255):\b0  Smooths the lighting map and prevents division-by-zero.\line
+3. \b cv2.divide(gray, background, scale=255):\b0  Divides pixel brightness by local background brightness, turning shadowed gray paper into uniform white.\line
+4. \b thumbnail((2048, 2048), LANCZOS):\b0  Bounds image dimensions for fast Vision API transfer while keeping crisp small text.\line
+5. \b cv2.cvtColor(..., BGR2LAB) + CLAHE:\b0  Separates lightness (\cf2 L\cf1 ) from color (\cf2 A/B\cf1 ) so adaptive histogram equalization boosts text contrast without color distortion.\line
+6. \b cv2.addWeighted(l_enhanced, 1.22, l_blur, -0.22, 0):\b0  Unsharp masking sharpens character edges for higher OCR accuracy.\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 PART 2: Multimodal Vision OCR & Orchestration (vision_ocr.py & ocr_service.py)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why it is used:\b0\line
+Standard local OCR misreads curved labels and mixes up packaging noise (barcodes, FSSAI numbers, addresses) with ingredients. \cf2 vision_ocr.py\cf1  uses Groq's multimodal model (\cf2 qwen/qwen3.8-27b\cf1 ) to transcribe printed sections into clean JSON, and \cf2 ocr_service.py\cf1  coordinates deduplication, Vision OCR, local OCR fallback, and DB persistence.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+async def extract_with_vision_llm(image_bytes: bytes, *, settings: Settings, mime_type: str = "image/jpeg", http_client: httpx.AsyncClient | None = None):\line
+    provider = (settings.llm_provider or "none").strip().lower()\line
+    api_key = (settings.llm_api_key or "").strip()\line
+    if provider == "none" or not api_key:\line
+        return None\line
+    b64 = base64.b64encode(image_bytes).decode("ascii")\line
+    data_url = f"data:\{mime_type\};base64,\{b64\}"\line
+    # Sends _VISION_PROMPT + image_url to https://api.groq.com/openai/v1/chat/completions\line
+    # Parses JSON fields: productName, ingredientsText, activesText, nutritionText, warningsText, directionsText\par
+\cb1\f0\fs22
+\pard\sa200\sl276\slmult1\b Line-by-Line Logic:\b0\line
+1. \b provider / api_key check:\b0  Exits early with \cf2 None\cf1  if no key is configured so local OCR handles offline mode.\line
+2. \b base64.b64encode:\b0  Converts JPEG bytes into a standard data URI for Groq's OpenAI-compatible multimodal payload.\line
+3. \b models_to_try loop:\b0  Tries \cf2 settings.llm_vision_model\cf1  (\cf2 qwen/qwen3.8-27b\cf1 ) at \cf2 temperature=0.0\cf1  and \cf2 response_format=\{"type": "json_object"\}\cf1 ; falls back to secondary model or local Windows/Tesseract OCR if an error occurs.\line
+4. \b In run_ocr_for_scan (ocr_service.py):\b0  Checks \cf2 seen_sha\cf1  (exact duplicates) and \cf2 seen_dhashes\cf1  (near-duplicates), saves an EXIF-stripped preview PNG, runs Vision OCR -> Local OCR fallback -> LLM text repair -> \cf2 segment_lines_with_dedup\cf1 , and persists \cf2 TextRegion\cf1  + \cf2 ParsedIngredient\cf1  rows.\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 PART 3: LLM Provider Abstraction & Direct RAG Chat (llm_provider.py & scans.py)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why it is used:\b0\line
+Keeps AI vendor code modular behind an \cf2 LlmProvider\cf1  protocol (supporting Groq, Gemini, Anthropic, OpenAI, or offline mode) and powers the ChatGPT-style conversational analysis grounded in live regulatory/scientific data.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+async def _gather_live_evidence_context(*, db: AsyncSession, scan: Scan, extracted_text: str, settings: Settings) -> str:\line
+    if not settings.retrieval_enabled_live or not extracted_text.strip():\line
+        return ""\line
+    # Collects up to 4 identified ingredients -> SourceQuery(canonical_id, canonical_name, category, synonyms, cas_number, e_number)\line
+    orchestrator = RetrievalOrchestrator(settings=settings)\line
+    bundles = await asyncio.wait_for(\line
+        asyncio.gather(*(orchestrator.retrieve_for_ingredient(db=db, query=q) for q in queries), return_exceptions=True),\line
+        timeout=5.0,\line
+    )\line
+    # Formats top passages with source name, date, excerpt, and clickable URL\par
+\cb1\f0\fs22
+\pard\sa200\sl276\slmult1\b Line-by-Line Logic:\b0\line
+1. \b SourceQuery construction:\b0  Extracts up to 4 key ingredients from \cf2 scan.ingredients\cf1  or \cf2 identify_and_classify_regions()\cf1  with synonyms, CAS numbers, and E-numbers.\line
+2. \b asyncio.wait_for(..., timeout=5.0):\b0  Queries all 7 scientific/regulatory connectors (FDA, EFSA, FSSAI, PubChem, NIH ODS, DailyMed, PubMed) in parallel with a strict 5-second cap so slow external APIs never stall chat responses.\line
+3. \b chat_with_scan():\b0  Injects today's UTC date + retrieved evidence + \cf2 _DIRECT_CHAT_SYSTEM_PROMPT\cf1  (plain-English 5-section format with natural alternatives and final recommendation) + last 8 \cf2 FollowUpQuestion\cf1  turns, calls \cf2 llm.generate_text()\cf1 , saves the Q&A turn in PostgreSQL, and marks \cf2 scan.status = "complete"\cf1 .\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 PART 4: Async PostgreSQL, ORM Models & Migrations (session.py, models/, 0004)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why it is used:\b0\line
+Manages high-concurrency async DB connections with Supabase/PostgreSQL, enforces foreign-key cascading deletes for privacy, and tracks schema evolution via Alembic.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+def _build_engine(database_url: str, echo: bool, pool_size: int, max_overflow: int) -> AsyncEngine:\line
+    kwargs = \{"echo": echo, "pool_pre_ping": True\}\line
+    if not database_url.startswith("sqlite"):\line
+        kwargs["pool_size"] = pool_size\line
+        kwargs["max_overflow"] = max_overflow\line
+        if ":6543/" in database_url or "pooler.supabase.com" in database_url:\line
+            kwargs["connect_args"] = \{"statement_cache_size": 0\}\line
+    return create_async_engine(database_url, **kwargs)\par
+\cb1\f0\fs22
+\pard\sa200\sl276\slmult1\b Line-by-Line Logic:\b0\line
+1. \b pool_pre_ping=True:\b0  Verifies connections before issuing queries to recover cleanly from cloud DB idle drops.\line
+2. \b statement_cache_size=0:\b0  Required for Supabase PgBouncer transaction pooling (\cf2 :6543\cf1 ) because PgBouncer does not support session-level prepared statements across pooled backends.\line
+3. \b ORM Hierarchy:\b0  \cf2 User\cf1  owns \cf2 UserSession\cf1  and \cf2 Scan\cf1 ; \cf2 Scan\cf1  owns \cf2 ScanImage\cf1 , \cf2 TextRegion\cf1 , \cf2 ParsedIngredient\cf1 , \cf2 Report\cf1 , and \cf2 FollowUpQuestion\cf1  with \cf2 cascade="all, delete-orphan"\cf1  so deleting a scan or user cleanly purges all child records.\line
+4. \b Migration 0004_user_password_auth.py:\b0  Adds nullable \cf2 password_hash\cf1  column to \cf2 users\cf1  for registered email/password accounts.\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 PART 5: FastAPI, Security, Auth & 3-Scan Guest Limit (main.py, security.py, auth.py, scans.py)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why it is used:\b0\line
+Protects user privacy and health-adjacent label data using \cf2 HttpOnly\cf1  cookies, cryptographic hashing, IDOR isolation, and a 3-free-scan guest onboarding flow.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+def hash_password(password: str) -> str:\line
+    salt = secrets.token_hex(16)\line
+    iterations = 120_000\line
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), iterations)\line
+    return f"pbkdf2_sha256$\{iterations\}$\{salt\}$\{dk.hex()\}"\line
+\line
+# In scans.py -> create_scan():\line
+if user.is_anonymous:\line
+    guest_scan_count = int((await db.execute(select(func.count(Scan.id)).where(Scan.owner_id == user.id))).scalar_one() or 0)\line
+    if guest_scan_count >= FREE_GUEST_SCAN_LIMIT:\line
+        raise ProblemError(status_code=403, title="Sign up required after 3 free scans", code="auth_required_after_limit")\par
+\cb1\f0\fs22
+\pard\sa160\sl276\slmult1\b Line-by-Line Logic:\b0\line
+1. \b hash_password & verify_password:\b0  Generates a unique 16-byte random salt per user, runs 120,000 rounds of PBKDF2-HMAC-SHA256, and verifies using constant-time \cf2 hmac.compare_digest()\cf1 .\line
+2. \b hash_session_token (security.py):\b0  Hashes opaque session tokens with HMAC-SHA256 using \cf2 SECRET_KEY\cf1  so raw tokens are never stored in the database.\line
+3. \b register_user (auth.py):\b0  Checks if the caller already has an active anonymous guest session; if so, upgrades that same \cf2 User\cf1  row (\cf2 is_anonymous=False\cf1 ) so their first 3 guest scans stay in their permanent personal history.\line
+4. \b create_scan (scans.py):\b0  Counts scans owned by the anonymous user and raises \cf2 403 auth_required_after_limit\cf1  once \cf2 guest_scan_count >= 3\cf1 , triggering redirect to \cf2 /auth?reason=limit\cf1 .\line
+5. \b _load_owned_scan & get_current_session:\b0  Every scan endpoint filters by \cf2 Scan.owner_id == user.id\cf1  and returns \cf2 404\cf1  on mismatch, preventing cross-user access (IDOR).\par
+}

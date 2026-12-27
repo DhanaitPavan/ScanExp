@@ -98,7 +98,11 @@ export async function apiRequest<T>(
     body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
   })
 
-  if (response.status === 401 && !_retried && !path.startsWith('/v1/auth/session')) {
+  // A 401 from sign-in means wrong credentials, not an expired session. Starting a new guest
+  // session there would replace the current one and lose the guest's scans.
+  const isAuthAttempt = path.startsWith('/v1/auth/session') || path === '/v1/auth/login'
+
+  if (response.status === 401 && !_retried && !isAuthAttempt) {
     await bootstrapAnonymousSession()
     return apiRequest<T>(path, options, true)
   }

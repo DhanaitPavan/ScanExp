@@ -1,14 +1,17 @@
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.db.models.knowledge import EvidenceChunk
+from app.db.models.knowledge import CanonicalIngredient, EvidenceChunk
+from app.pipeline.ingredient_catalog import CATALOG_BY_ID
 from app.retrieval.base import (
     EvidenceSourceConnector,
     RetrievedPassage,
@@ -114,6 +117,25 @@ class RetrievalOrchestrator:
             fresh.append(_chunk_to_passage(row))
         return fresh
 
+    async def _ensure_ingredient(self, db: AsyncSession, query: SourceQuery) -> None:
+        """Cached passages reference canonical_ingredients, which nothing else fills."""
+        if await db.get(CanonicalIngredient, query.canonical_id) is not None:
+            return
+        entry = CATALOG_BY_ID.get(query.canonical_id)
+        db.add(
+            CanonicalIngredient(
+                canonical_id=query.canonical_id,
+                name=entry.name if entry else query.name,
+                synonyms=entry.all_synonyms() if entry else list(query.synonyms),
+                identifiers=dict(entry.identifiers if entry else query.identifiers),
+                functions=list(entry.functions) if entry else [],
+                categories=list(entry.categories) if entry else [query.category],
+                description=entry.description if entry else "",
+                data_gaps=["No reviewed evidence summary exists for this ingredient yet."],
+            )
+        )
+        await db.flush()
+
     async def _persist_passages(
         self,
         db: AsyncSession,
@@ -165,7 +187,14 @@ class RetrievalOrchestrator:
         *,
         force_refresh: bool = False,
         source_ids: set[str] | None = None,
+        db_lock: asyncio.Lock | None = None,
     ) -> IngredientEvidenceBundle:
+        """Look up one ingredient.
+
+        Pass the same `db_lock` to lookups that run concurrently on one session,
+        which only allows one database operation at a time.
+        """
+        guard = db_lock or nullcontext()
         bundle = IngredientEvidenceBundle(
             canonical_id=query.canonical_id,
             name=query.name,
@@ -175,9 +204,17 @@ class RetrievalOrchestrator:
 
         # 1. Check DB cache first (unless caller requested force_refresh)
         if not force_refresh:
-            cached_passages = await self._load_fresh_cache(db, query.canonical_id)
+            async with guard:
+                cached_passages = await self._load_fresh_cache(db, query.canonical_id)
             if source_ids:
                 cached_passages = [p for p in cached_passages if p.source_id in source_ids]
+            # The cache is per ingredient: drop sources that do not apply to this category.
+            not_applicable = {
+                c.source_id
+                for c in self._connectors
+                if query.category not in c.supported_categories
+            }
+            cached_passages = [p for p in cached_passages if p.source_id not in not_applicable]
             if cached_passages:
                 bundle.cache_hit = True
                 counts_by_source: dict[str, tuple[str, str, int, datetime]] = {}
@@ -268,7 +305,24 @@ class RetrievalOrchestrator:
                 _classify_passage_bucket(passage, bundle)
                 to_persist.append(passage)
 
-        await self._persist_passages(db, to_persist)
+        if to_persist:
+            async with guard:
+                try:
+                    # A savepoint, so a failed cache write loses neither what was just
+                    # retrieved nor the caller's transaction.
+                    async with db.begin_nested():
+                        await self._ensure_ingredient(db, query)
+                        await self._persist_passages(db, to_persist)
+                except SQLAlchemyError as exc:
+                    logger.warning(
+                        "Could not cache evidence",
+                        extra={
+                            "fields": {
+                                "canonical_id": query.canonical_id,
+                                "error": exc.__class__.__name__,
+                            }
+                        },
+                    )
         self._append_gap_notes(bundle)
 
         logger.info(

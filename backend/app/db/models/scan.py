@@ -49,6 +49,7 @@ class Scan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     regions: Mapped[list["TextRegion"]] = relationship(
         back_populates="scan",
         cascade="all, delete-orphan",
+        order_by="TextRegion.created_at",
     )
     ingredients: Mapped[list["ParsedIngredient"]] = relationship(
         back_populates="scan",

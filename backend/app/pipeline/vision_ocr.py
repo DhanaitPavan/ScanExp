@@ -12,15 +12,14 @@ from app.pipeline.ocr_engine import OcrImageResult, OcrLineResult, OcrWordResult
 logger = get_logger("scanexp.vision_ocr")
 
 _VISION_PROMPT = (
-    "You are a Google-Lens-grade OCR transcription engine for product labels (food, cosmetics, medicines, supplements). "
-    "Read the entire visible label carefully, including curved, small-print, rotated, or low-contrast text. "
+    "You are a Google-Lens-grade, brand-blind OCR transcription engine for product labels (food, cosmetics, medicines, supplements). "
+    "Read the visible ingredient, nutrition, warning, and direction text carefully—including curved, small-print, rotated, or low-contrast text. "
     "Transcribe ONLY the actual printed text visible on the label. "
-    "Ignore unrelated packaging background clutter, license/FSSAI numbers, distributor addresses, barcodes, batch/MRP codes, or cut-off brand logos. "
+    "Ignore brand names, company names, product marketing names, license/FSSAI numbers, distributor addresses, barcodes, batch/MRP codes, or logos. "
     "Fix obvious character-level distortions only when visually clear (e.g. 'lodlzed' -> 'Iodized', 'Anificial' -> 'Artificial', INS numbers), "
     "preserve exact percentages, parentheticals, and original order, and NEVER invent ingredients or numbers that are not printed. "
     "Return ONLY valid JSON:\n"
     "{\n"
-    '  "productName": "product name if clearly printed or empty string",\n'
     '  "ingredientsText": "exact cleaned comma-separated ingredient list or empty string",\n'
     '  "activesText": "active ingredients text if separate or empty string",\n'
     '  "nutritionText": "key nutrition or supplement facts if printed or empty string",\n'
@@ -45,7 +44,6 @@ _OCR_REPAIR_PROMPT = (
 def _build_ocr_result_from_sections(data: dict[str, Any], *, engine_name: str, confidence: float) -> OcrImageResult:
     lines: list[OcrLineResult] = []
     sections = [
-        ("Product: ", str(data.get("productName") or "").strip()),
         ("Ingredients: ", str(data.get("ingredientsText") or "").strip()),
         ("Active Ingredients: ", str(data.get("activesText") or "").strip()),
         ("Nutrition Facts: ", str(data.get("nutritionText") or "").strip()),
@@ -59,7 +57,7 @@ def _build_ocr_result_from_sections(data: dict[str, Any], *, engine_name: str, c
         low_body = body.lower()
         if any(
             low_body.startswith(h)
-            for h in ("product:", "ingredients:", "active ingredients:", "nutrition facts:", "warnings:", "directions:")
+            for h in ("ingredients:", "active ingredients:", "nutrition facts:", "warnings:", "directions:")
         ):
             line_str = body
         else:

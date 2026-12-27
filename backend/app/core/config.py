@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -83,6 +84,26 @@ class Settings(BaseSettings):
     retrieval_max_passages_per_source: int = Field(default=3, ge=1, le=10)
     ncbi_api_key: str | None = Field(default=None, repr=False)
     openfda_api_key: str | None = Field(default=None, repr=False)
+
+    # Abuse protection. Raise these if real users share addresses (mobile carrier NAT).
+    rate_limit_enabled: bool = True
+    # Header the trusted edge proxy sets to the real client IP. Render serves through
+    # Cloudflare, which overwrites CF-Connecting-IP. Leave empty if there is no proxy.
+    client_ip_header: str = Field(
+        default_factory=lambda: "cf-connecting-ip" if os.getenv("RENDER") else ""
+    )
+    rate_limit_sessions_per_ip_hour: int = Field(default=60, ge=1)
+    rate_limit_register_per_ip_hour: int = Field(default=10, ge=1)
+    rate_limit_login_per_ip_15m: int = Field(default=50, ge=1)
+    rate_limit_login_per_ip_email_15m: int = Field(default=10, ge=1)
+    rate_limit_login_per_email_hour: int = Field(default=50, ge=1)
+    rate_limit_guest_scans_per_ip_day: int = Field(default=30, ge=1)
+    rate_limit_ai_per_user_hour: int = Field(default=40, ge=1)
+    rate_limit_ai_per_ip_hour: int = Field(default=150, ge=1)
+    rate_limit_retrieval_per_ip_hour: int = Field(default=60, ge=1)
+
+    # Expired photo and old rate-limit row cleanup
+    maintenance_interval_seconds: int = Field(default=3600, ge=60)
 
     # Domain defaults & versioning
     default_retention_days: int = Field(default=30, ge=1, le=365)

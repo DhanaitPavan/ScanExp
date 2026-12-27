@@ -1,0 +1,167 @@
+{\rtf1\ansi\deff0
+{\fonttbl{\f0\fswiss Calibri;}{\f1\fmodern Consolas;}}
+{\colortbl ;\red20\green25\blue35;\red16\green120\blue85;\red90\green100\blue115;\red245\green247\blue250;}
+
+\pard\sa160\sl276\slmult1\cf2\b\fs36 ScanExp Full-Stack Code & Line-by-Line Architecture Guide\b0\cf1\fs22\par
+\pard\sa200\sl276\slmult1\cf3\i Comprehensive reference covering AI/ML Computer Vision, OCR, LLM Orchestration, Databases, FastAPI, and Security APIs — why each piece is used and the exact line-by-line logic.\i0\cf1\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 1. AI, ML & Computer Vision (backend/app/pipeline/image_processing.py)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why this module is used:\b0\line
+Product labels photographed on phones suffer from curved surfaces, glossy glare, shadows, rotated EXIF orientation, and duplicate shots. Raw OCR fails on such images. This module validates image safety, strips private GPS/EXIF metadata, detects near-duplicate photos using perceptual hashing (dHash), measures blur/lighting quality, and enhances contrast in LAB color space before AI Vision or local OCR runs.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+def compute_dhash(gray: np.ndarray, hash_size: int = 8) -> str:\line
+    resized = cv2.resize(gray, (hash_size + 1, hash_size), interpolation=cv2.INTER_AREA)\line
+    diff = resized[:, 1:] > resized[:, :-1]\line
+    bits = diff.flatten().astype(np.uint8)\line
+    value = 0\line
+    for bit in bits:\line
+        value = (value << 1) | int(bit)\line
+    return f"\{value:0\{hash_size * hash_size // 4\}x\}"\line
+\line
+def hamming_distance(hash_a: str, hash_b: str) -> int:\line
+    if len(hash_a) != len(hash_b):\line
+        return 999\line
+    return bin(int(hash_a, 16) ^ int(hash_b, 16)).count("1")\par
+\cb1\f0\fs22
+\pard\sa160\sl276\slmult1\b Line-by-Line Logic:\b0\line
+\bullet\tab\b cv2.resize(gray, (9, 8), INTER_AREA):\b0  Shrinks the grayscale image to 9 columns by 8 rows so we can compare 8 horizontal pixel pairs per row (64 comparisons total), ignoring tiny noise or resolution differences.\line
+\bullet\tab\b diff = resized[:, 1:] > resized[:, :-1]:\b0  Computes a boolean matrix checking whether each pixel is brighter than its left neighbor (gradient direction).\line
+\bullet\tab\b value = (value << 1) | int(bit):\b0  Packs the 64 boolean bits into a single 64-bit integer and formats it as a 16-character hexadecimal string.\line
+\bullet\tab\b hamming_distance (XOR + .count("1")):\b0  Uses bitwise XOR (\cf2 ^\cf1 ) to find how many of the 64 gradient bits differ between two photos. If \cf2 <= 4\cf1 , the photos are visually identical (e.g. accidental double-snap), so OCR skips the duplicate.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+def _normalize_illumination(gray: np.ndarray) -> np.ndarray:\line
+    ksize = max(31, (min(gray.shape[:2]) // 18) | 1)\line
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))\line
+    background = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)\line
+    background = cv2.GaussianBlur(background, (0, 0), sigmaX=max(7.0, ksize / 4.0))\line
+    background = np.clip(background, 1, 255).astype(np.uint8)\line
+    return cv2.divide(gray, background, scale=255)\line
+\line
+def _prepare_vision_jpeg(clean_rgb: Image.Image, flags: list[str]) -> bytes:\line
+    vision_img = clean_rgb\line
+    if max(clean_rgb.size) > 2048:\line
+        vision_img = clean_rgb.copy()\line
+        vision_img.thumbnail((2048, 2048), Image.Resampling.LANCZOS)\line
+    bgr = cv2.cvtColor(np.array(vision_img), cv2.COLOR_RGB2BGR)\line
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)\line
+    l_chan, a_chan, b_chan = cv2.split(lab)\line
+    clip = 2.4 if any(f in flags for f in ("low_contrast", "dark", "glare")) else 1.5\line
+    l_enhanced = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8)).apply(l_chan)\line
+    l_blur = cv2.GaussianBlur(l_enhanced, (0, 0), sigmaX=0.9)\line
+    l_sharp = cv2.addWeighted(l_enhanced, 1.22, l_blur, -0.22, 0)\line
+    merged = cv2.cvtColor(cv2.merge((l_sharp, a_chan, b_chan)), cv2.COLOR_LAB2BGR)\line
+    ok, encoded = cv2.imencode(".jpg", merged, [int(cv2.IMWRITE_JPEG_QUALITY), 92])\line
+    return encoded.tobytes()\par
+\cb1\f0\fs22
+\pard\sa200\sl276\slmult1\b Line-by-Line Logic:\b0\line
+\bullet\tab\b ksize = max(31, (min(...) // 18) | 1):\b0  Picks an odd kernel size proportional to image size so morphological closing erases small dark text while keeping the smooth lighting background.\line
+\bullet\tab\b cv2.morphologyEx(..., MORPH_CLOSE) + GaussianBlur:\b0  Estimates the uneven illumination field (shadows/curves) across the label.\line
+\bullet\tab\b cv2.divide(gray, background, scale=255):\b0  Divides the original image by the estimated lighting field, flattening shadows into a clean white background.\line
+\bullet\tab\b _prepare_vision_jpeg (LAB + CLAHE + Unsharp Mask):\b0  Caps resolution at 2048px with Lanczos resampling, converts to CIE LAB space so contrast enhancement (CLAHE) only touches the Luminance (\cf2 L\cf1 ) channel without distorting colors, applies an unsharp mask (\cf2 1.22 * original - 0.22 * blurred\cf1 ) to crisp up small ingredient fonts, and encodes as quality-92 JPEG for fast upload to Groq Vision.\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 2. OCR Pipeline (backend/app/pipeline/vision_ocr.py & ocr_service.py)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why this module is used:\b0\line
+Traditional OCR (Tesseract/Windows OCR) breaks on curved bottles or multi-column packaging (e.g. reading "Iodized" as "lodlzed"). We use a tiered pipeline: Multimodal Vision LLM first for Google-Lens-grade structured transcription, with automatic fallback to local OCR + LLM text repair + deterministic regex cleanup.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+async def extract_with_vision_llm(\line
+    image_bytes: bytes, *, settings: Settings, mime_type: str = "image/jpeg",\line
+    http_client: httpx.AsyncClient | None = None,\line
+) -> OcrImageResult | None:\line
+    provider = (settings.llm_provider or "none").strip().lower()\line
+    api_key = (settings.llm_api_key or "").strip()\line
+    if provider == "none" or not api_key:\line
+        return None\line
+    b64 = base64.b64encode(image_bytes).decode("ascii")\line
+    data_url = f"data:\{mime_type\};base64,\{b64\}"\line
+    # Sends image + _VISION_PROMPT to Groq (qwen/qwen3.8-27b) with response_format=json_object\line
+    # Parses JSON sections: productName, ingredientsText, activesText, nutritionText, warningsText, directionsText\par
+\cb1\f0\fs22
+\pard\sa200\sl276\slmult1\b Line-by-Line Logic:\b0\line
+\bullet\tab\b Provider & Key Guard:\b0  Returns \cf2 None\cf1  immediately if \cf2 LLM_PROVIDER=none\cf1  or no key is set, letting the pipeline fall back to local OCR.\line
+\bullet\tab\b Base64 Data URL:\b0  Encodes the preprocessed \cf2 vision_jpeg\cf1  into a \cf2 data:image/jpeg;base64,...\cf1  URI accepted by Groq's OpenAI-compatible multimodal endpoint.\line
+\bullet\tab\b Structured JSON Mode:\b0  Forces \cf2 response_format: \{"type": "json_object"\}\cf1  at \cf2 temperature: 0.0\cf1  so the model deterministically separates ingredients, actives, nutrition facts, and warnings without hallucinating.\line
+\bullet\tab\b Model Fallback Loop:\b0  Tries \cf2 settings.llm_vision_model\cf1  (\cf2 qwen/qwen3.8-27b\cf1 ) and falls back to \cf2 settings.llm_model\cf1  or local Windows OCR if the API errors.\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 3. LLM Integration & Direct RAG Chat (llm_provider.py & scans.py)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why this module is used:\b0\line
+Decouples AI providers behind a clean \cf2 LlmProvider\cf1  protocol so switching between Groq, OpenAI, Gemini, Anthropic, or offline mode requires zero route changes. The chat endpoint combines extracted label text with live regulatory/scientific retrieval and formats answers in warm, all-ages plain English.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+def get_llm_provider(settings: Settings, *, http_client: httpx.AsyncClient | None = None) -> LlmProvider:\line
+    choice = (settings.llm_provider or "none").strip().lower()\line
+    api_key = (settings.llm_api_key or "").strip()\line
+    if choice == "none" or not api_key:\line
+        return EvidenceOnlyProvider()\line
+    if choice == "groq":\line
+        return OpenAICompatibleProvider(\line
+            api_key=api_key,\line
+            model=settings.llm_model or "qwen/qwen3.8-27b",\line
+            base_url=settings.llm_base_url or "https://api.groq.com/openai/v1",\line
+            provider_name="groq",\line
+            timeout_seconds=settings.llm_timeout_seconds,\line
+            http_client=http_client,\line
+        )\par
+\cb1\f0\fs22
+\pard\sa160\sl276\slmult1\b Line-by-Line Logic (get_llm_provider & chat_with_scan):\b0\line
+\bullet\tab\b Factory Pattern:\b0  Reads \cf2 LLM_PROVIDER\cf1  from backend-only \cf2 Settings\cf1  and returns a unified \cf2 LlmProvider\cf1  implementing \cf2 generate_json()\cf1  and \cf2 generate_text()\cf1 .\line
+\bullet\tab\b _gather_live_evidence_context():\b0  On the first chat message, identifies up to 4 key ingredients, runs \cf2 RetrievalOrchestrator\cf1  (FDA, EFSA, FSSAI, PubChem, NIH ODS, DailyMed, PubMed) inside a 5-second \cf2 asyncio.wait_for\cf1  budget, and injects real source URLs + today's UTC date into the system prompt.\line
+\bullet\tab\b Conversation History Window:\b0  Appends the last 8 \cf2 FollowUpQuestion\cf1  turns plus extracted label text to \cf2 llm_messages\cf1 , saves the new Q&A turn in PostgreSQL, and marks the scan \cf2 complete\cf1 .\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 4. Databases & Migrations (session.py, user.py, scan.py, report.py, 0004)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why this layer is used:\b0\line
+Provides fully async PostgreSQL access via SQLAlchemy 2.0 + \cf2 asyncpg\cf1 , with Alembic schema versioning and compatibility with Supabase's PgBouncer transaction pooler.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+def _build_engine(database_url: str, echo: bool, pool_size: int, max_overflow: int) -> AsyncEngine:\line
+    kwargs = \{"echo": echo, "pool_pre_ping": True\}\line
+    if not database_url.startswith("sqlite"):\line
+        kwargs["pool_size"] = pool_size\line
+        kwargs["max_overflow"] = max_overflow\line
+        if ":6543/" in database_url or "pooler.supabase.com" in database_url:\line
+            kwargs["connect_args"] = \{"statement_cache_size": 0\}\line
+    return create_async_engine(database_url, **kwargs)\line
+\line
+async def get_db() -> AsyncGenerator[AsyncSession, None]:\line
+    factory = get_session_factory()\line
+    async with factory() as session:\line
+        try:\line
+            yield session\line
+        except Exception:\line
+            await session.rollback()\line
+            raise\par
+\cb1\f0\fs22
+\pard\sa200\sl276\slmult1\b Line-by-Line Logic:\b0\line
+\bullet\tab\b pool_pre_ping=True:\b0  Tests stale connections before use so serverless/cloud DB restarts don't cause 500 errors.\line
+\bullet\tab\b statement_cache_size=0:\b0  Disables \cf2 asyncpg\cf1  prepared statement caching when connecting through Supabase PgBouncer (\cf2 :6543\cf1 ), which otherwise throws DuplicatePreparedStatementError.\line
+\bullet\tab\b get_db() rollback guard:\b0  Yields an async session per request and automatically rolls back uncommitted transactions if any route raises an exception.\line
+\bullet\tab\b Relational Models:\b0  \cf2 User\cf1  (1:N \cf2 UserSession\cf1 , 1:N \cf2 Scan\cf1 ) -> \cf2 Scan\cf1  (1:N \cf2 ScanImage\cf1 , 1:N \cf2 TextRegion\cf1 , 1:N \cf2 ParsedIngredient\cf1 , 1:N \cf2 FollowUpQuestion\cf1 ) with \cf2 cascade="all, delete-orphan"\cf1  so deleting a scan or account erases all child data.\par
+
+\pard\sa120\sl276\slmult1\cf2\b\fs28 5. FastAPI, Security & Auth APIs (main.py, security.py, deps.py, auth.py, scans.py)\b0\cf1\fs22\par
+\pard\sa120\sl276\slmult1\b Why this layer is used:\b0\line
+Enforces strict security boundaries: no tokens in localStorage, HMAC-hashed sessions, PBKDF2-hashed passwords, IDOR protection (\cf2 404\cf1  on other users' scans), CORS allowlisting, and the 3-free-scans guest policy.\par
+
+\pard\sa80\sl240\slmult1\cb4\f1\fs18
+def hash_session_token(token: str, secret_key: str) -> str:\line
+    return hmac.new(secret_key.encode("utf-8"), token.encode("utf-8"), hashlib.sha256).hexdigest()\line
+\line
+def hash_password(password: str) -> str:\line
+    salt = secrets.token_hex(16)\line
+    iterations = 120_000\line
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), iterations)\line
+    return f"pbkdf2_sha256$\{iterations\}$\{salt\}$\{dk.hex()\}"\line
+\line
+# In scans.py -> create_scan():\line
+if user.is_anonymous:\line
+    guest_scan_count = int((await db.execute(select(func.count(Scan.id)).where(Scan.owner_id == user.id))).scalar_one() or 0)\line
+    if guest_scan_count >= FREE_GUEST_SCAN_LIMIT:\line
+        raise ProblemError(status_code=403, title="Sign up required after 3 free scans", code="auth_required_after_limit")\par
+\cb1\f0\fs22
+\pard\sa160\sl276\slmult1\b Line-by-Line Logic:\b0\line
+\bullet\tab\b hash_session_token:\b0  Hashes opaque session tokens with HMAC-SHA256 before storing in \cf2 user_sessions\cf1 , so even a DB leak cannot hijack active sessions.\line
+\bullet\tab\b hash_password & verify_password:\b0  Uses PBKDF2-HMAC-SHA256 with a unique 16-byte random salt and 120,000 iterations, compared via constant-time \cf2 hmac.compare_digest()\cf1  to prevent timing attacks.\line
+\bullet\tab\b 3-Free-Scan Enforcement & Upgrade:\b0  Anonymous guests can create up to 3 scans. On the 4th, \cf2 create_scan\cf1  returns \cf2 403 auth_required_after_limit\cf1 . Calling \cf2 POST /v1/auth/register\cf1  with the active guest cookie upgrades that same \cf2 User\cf1  row (\cf2 is_anonymous=False\cf1 ) so their first 3 scans stay in their personal history.\line
+\bullet\tab\b Security Headers Middleware (main.py):\b0  Adds \cf2 X-Request-ID\cf1 , \cf2 X-Content-Type-Options: nosniff\cf1 , \cf2 X-Frame-Options: DENY\cf1 , \cf2 Referrer-Policy\cf1 , \cf2 Permissions-Policy\cf1 , and production \cf2 HSTS\cf1  to every HTTP response.\par
+}

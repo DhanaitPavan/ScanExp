@@ -7,7 +7,7 @@ import { ArrowLeft, CircleCheck, CircleHelp, Loader2, Pencil, Search, TriangleAl
 import { toast } from 'sonner'
 import { mutate } from 'swr'
 import type { Category, IngredientMatchType, IngredientRole, ParsedIngredient, TextRegion } from '@/lib/api/types'
-import { CATEGORIES, CATEGORY_META } from '@/lib/constants'
+import { CATEGORIES, CATEGORY_META, REGION_LABELS } from '@/lib/constants'
 import { useScan } from '@/lib/data/hooks'
 import {
   confirmScanIngredients,
@@ -27,17 +27,6 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
-
-const REGION_LABELS: Record<TextRegion['regionType'], string> = {
-  ingredients: 'Ingredients',
-  actives: 'Active ingredients',
-  supplement_facts: 'Supplement facts',
-  nutrition_facts: 'Nutrition facts',
-  warnings: 'Warnings',
-  directions: 'Directions',
-  claims: 'Marketing claims (ignored)',
-  noise: 'Other text',
-}
 
 const LOW_CONFIDENCE = 0.8
 const UNKNOWN = '__unknown__'

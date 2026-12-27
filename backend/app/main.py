@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import time
 import uuid
 
@@ -12,6 +13,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger, request_id_ctx
 from app.db.session import dispose_engine
+from app.services.retention import run_maintenance_loop
 
 logger = get_logger("scanexp.app")
 
@@ -30,7 +32,13 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             }
         },
     )
-    yield
+    maintenance = asyncio.create_task(run_maintenance_loop(settings))
+    try:
+        yield
+    finally:
+        maintenance.cancel()
+        with suppress(asyncio.CancelledError):
+            await maintenance
     await dispose_engine()
     logger.info("ScanExp API stopped")
 

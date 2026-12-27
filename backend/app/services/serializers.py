@@ -9,6 +9,7 @@ from app.schemas.scan import (
     ScanSummary,
     TextRegionSchema,
 )
+from app.services.retention import is_expired
 
 
 def serialize_region(region: TextRegion) -> TextRegionSchema:
@@ -78,7 +79,7 @@ def serialize_scan_summary(scan: Scan) -> ScanSummary:
         category=scan.category,  # type: ignore[arg-type]
         created_at=scan.created_at,
         status=scan.status,  # type: ignore[arg-type]
-        image_count=len(scan.images),
+        image_count=sum(1 for img in scan.images if not is_expired(img)),
         ingredient_count=len(scan.ingredients),
         unresolved_count=unresolved,
         overall_concern=scan.overall_concern,  # type: ignore[arg-type]
@@ -91,7 +92,7 @@ def serialize_scan_detail(scan: Scan) -> ScanDetail:
         **summary.model_dump(),
         pipeline_state=scan.pipeline_state,  # type: ignore[arg-type]
         category_source=scan.category_source,  # type: ignore[arg-type]
-        images=[serialize_image(img) for img in scan.images],
+        images=[serialize_image(img) for img in scan.images if not is_expired(img)],
         regions=[serialize_region(reg) for reg in scan.regions],
         ingredients=[serialize_ingredient(ing) for ing in scan.ingredients],
     )

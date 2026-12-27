@@ -84,7 +84,7 @@ export function DashboardView() {
           <Card>
             <CardHeader>
               <CardTitle>Findings across scans</CardTitle>
-              <CardDescription>Highest ingredient level per completed report.</CardDescription>
+              <CardDescription>Scans with an evidence report. Chat-only scans are not rated.</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
               <div className="flex h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">

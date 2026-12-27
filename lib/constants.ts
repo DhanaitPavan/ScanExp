@@ -1,4 +1,4 @@
-import type { Category, ConcernLevel, EvidenceGrade, StreamStage } from './api/types'
+import type { Category, ConcernLevel, EvidenceGrade, StreamStage, TextRegion } from './api/types'
 
 export const CATEGORY_META: Record<
   Category,
@@ -42,6 +42,17 @@ export const CATEGORY_META: Record<
 }
 
 export const CATEGORIES = Object.keys(CATEGORY_META) as Category[]
+
+export const REGION_LABELS: Record<TextRegion['regionType'], string> = {
+  ingredients: 'Ingredients',
+  actives: 'Active ingredients',
+  supplement_facts: 'Supplement facts',
+  nutrition_facts: 'Nutrition facts',
+  warnings: 'Warnings',
+  directions: 'Directions',
+  claims: 'Marketing claims (ignored)',
+  noise: 'Other text',
+}
 
 export const EVIDENCE_GRADE_META: Record<EvidenceGrade, { label: string; level: number; description: string }> = {
   high: {

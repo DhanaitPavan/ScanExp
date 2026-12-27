@@ -160,6 +160,13 @@ export function updateRegionText(scanId: string, regionId: string, text: string)
   )
 }
 
+export function deleteRegion(scanId: string, regionId: string) {
+  return apiRequest<void>(
+    `/v1/scans/${encodeURIComponent(scanId)}/regions/${encodeURIComponent(regionId)}`,
+    { method: 'DELETE' },
+  )
+}
+
 export function identifyScanIngredients(scanId: string) {
   return apiRequest<
     ParsedIngredientsResult & {

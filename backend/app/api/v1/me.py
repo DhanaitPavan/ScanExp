@@ -11,13 +11,13 @@ from app.api.deps import get_current_user
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 from app.core.security import clear_session_cookie
-from app.db.models.scan import Scan
+from app.db.models.scan import Scan, ScanImage
 from app.db.models.user import User
 from app.db.session import get_db
 from app.schemas.auth import ProfileUpdateRequest, UserProfile, UserStatsResponse, WeeklyActivityPoint
 from app.schemas.common import Category, Paginated
 from app.schemas.scan import ScanSummary
-from app.services.ocr_service import processed_preview_key
+from app.services.retention import processed_preview_key, purge_expired_images
 from app.services.serializers import serialize_scan_detail, serialize_scan_summary
 from app.services.storage import get_storage_backend
 
@@ -40,14 +40,29 @@ async def update_my_profile(
     body: ProfileUpdateRequest,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> UserProfile:
+    retention_changed = (
+        body.retention_days is not None and body.retention_days != user.retention_days
+    )
     if body.display_name is not None:
         user.display_name = body.display_name.strip()
     if body.locale is not None:
         user.locale = body.locale.strip()
     if body.retention_days is not None:
         user.retention_days = body.retention_days
+    if retention_changed:
+        # The new period applies to photos already uploaded, not only future ones.
+        stmt = (
+            select(ScanImage)
+            .join(Scan, Scan.id == ScanImage.scan_id)
+            .where(Scan.owner_id == user.id, ScanImage.expires_at.is_not(None))
+        )
+        for image in (await db.execute(stmt)).scalars().all():
+            image.expires_at = image.created_at + timedelta(days=user.retention_days)
     await db.commit()
+    if retention_changed:
+        await purge_expired_images(db, get_storage_backend(settings), owner_id=user.id)
     return UserProfile(
         display_name=user.display_name,
         email=user.email,

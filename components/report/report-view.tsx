@@ -18,9 +18,10 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { mutate } from 'swr'
-import { CATEGORY_META } from '@/lib/constants'
+import { CATEGORY_META, REGION_LABELS } from '@/lib/constants'
 import { useScan, useScanChat } from '@/lib/data/hooks'
 import {
+  deleteRegion,
   deleteScan,
   getScanImagePreviewUrl,
   sendScanChat,
@@ -68,17 +69,11 @@ export function ReportView({
   const [sending, setSending] = useState(false)
   const [showSource, setShowSource] = useState(false)
   const [editingText, setEditingText] = useState(false)
-  const [draftText, setDraftText] = useState('')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [reanalyzing, setReanalyzing] = useState(false)
   const [animatedMessageId, setAnimatedMessageId] = useState<string | null>(null)
   const initializedRef = useRef(false)
   const endRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (chat?.extractedText && !editingText) {
-      setDraftText(chat.extractedText)
-    }
-  }, [chat?.extractedText, editingText])
 
   useEffect(() => {
     if (!chat || initializedRef.current) return
@@ -138,16 +133,24 @@ export function ReportView({
     }
   }
 
+  function startEditing() {
+    setDrafts(Object.fromEntries((scan?.regions ?? []).map((region) => [region.id, region.text])))
+    setEditingText(true)
+  }
+
+  // Each text block is saved to its own region, so no block is ever stored twice.
   async function handleSaveAndReanalyze() {
-    const cleaned = draftText.trim()
-    if (!cleaned || reanalyzing) return
+    const regions = (scan?.regions ?? []).filter((region) => region.id in drafts)
+    const kept = regions.map((region) => drafts[region.id].trim()).filter(Boolean)
+    if (!kept.length || reanalyzing) return
     setReanalyzing(true)
     try {
-      const firstRegion = scan?.regions[0]
-      if (firstRegion) {
-        await updateRegionText(scanId, firstRegion.id, cleaned)
+      for (const region of regions) {
+        const text = drafts[region.id].trim()
+        if (!text) await deleteRegion(scanId, region.id)
+        else if (text !== region.text) await updateRegionText(scanId, region.id, text)
       }
-      const updated = await sendScanChat(scanId, `Analyze this corrected label text:\n\n${cleaned}`)
+      const updated = await sendScanChat(scanId, `Analyze this corrected label text:\n\n${kept.join('\n\n')}`)
       const latest = updated.messages[updated.messages.length - 1]
       if (latest) setAnimatedMessageId(latest.id)
       await mutate(['scan', scanId])
@@ -155,6 +158,9 @@ export function ReportView({
       setEditingText(false)
       toast.success('Updated text analyzed.')
     } catch (err) {
+      // Some blocks may already be saved, so reload what the server holds.
+      await mutate(['scan', scanId])
+      await mutate(['scan-chat', scanId])
       toast.error(err instanceof Error ? err.message : 'Could not re-analyze text.')
     } finally {
       setReanalyzing(false)
@@ -280,26 +286,31 @@ export function ReportView({
               ) : null}
 
               {editingText ? (
-                <div className="flex flex-col gap-2">
-                  <Textarea
-                    value={draftText}
-                    onChange={(e) => setDraftText(e.target.value)}
-                    rows={4}
-                    className="font-mono text-sm"
-                  />
+                <div className="flex flex-col gap-3">
+                  {scan?.regions.filter((region) => region.id in drafts).map((region) => (
+                    <label key={region.id} className="flex flex-col gap-1">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {REGION_LABELS[region.regionType]}
+                      </span>
+                      <Textarea
+                        value={drafts[region.id]}
+                        onChange={(e) => setDrafts((current) => ({ ...current, [region.id]: e.target.value }))}
+                        rows={3}
+                        className="font-mono text-sm"
+                      />
+                    </label>
+                  ))}
+                  <p className="text-xs text-muted-foreground">Clear a box to remove that block.</p>
                   <div className="flex flex-wrap gap-2">
-                    <Button size="sm" onClick={handleSaveAndReanalyze} disabled={reanalyzing || !draftText.trim()}>
+                    <Button
+                      size="sm"
+                      onClick={handleSaveAndReanalyze}
+                      disabled={reanalyzing || !Object.values(drafts).some((text) => text.trim())}
+                    >
                       {reanalyzing ? <Loader2 className="animate-spin" data-icon="inline-start" /> : null}
                       Save &amp; re-analyze
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setDraftText(chat.extractedText)
-                        setEditingText(false)
-                      }}
-                    >
+                    <Button size="sm" variant="ghost" onClick={() => setEditingText(false)}>
                       Cancel
                     </Button>
                   </div>
@@ -315,7 +326,7 @@ export function ReportView({
                       variant="outline"
                       size="sm"
                       className="self-start"
-                      onClick={() => setEditingText(true)}
+                      onClick={startEditing}
                     >
                       Edit text &amp; re-analyze
                     </Button>

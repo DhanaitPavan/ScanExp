@@ -20,6 +20,7 @@ from app.db.models.scan import Scan
 from app.db.models.user import User, UserSession
 from app.db.session import get_db
 from app.schemas.auth import AuthMeResponse, LoginRequest, RegisterRequest, SessionResponse
+from app.services.rate_limit import client_ip, enforce_rate_limit
 
 FREE_GUEST_SCAN_LIMIT = 3
 
@@ -54,11 +55,20 @@ async def _issue_session(
 
 @router.post("/session", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
 async def create_anonymous_session(
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> SessionResponse:
     """Create an anonymous user session with both HttpOnly cookie and bearer token."""
+    await enforce_rate_limit(
+        db,
+        settings,
+        scope="session-ip",
+        subject=client_ip(request, settings),
+        limit=settings.rate_limit_sessions_per_ip_hour,
+        window_seconds=3600,
+    )
     user = User(
         display_name="Guest User",
         is_anonymous=True,
@@ -79,6 +89,14 @@ async def register_user(
     settings: Settings = Depends(get_settings),
 ) -> SessionResponse:
     """Register a new account (or upgrade the caller's current anonymous guest session)."""
+    await enforce_rate_limit(
+        db,
+        settings,
+        scope="register-ip",
+        subject=client_ip(request, settings),
+        limit=settings.rate_limit_register_per_ip_hour,
+        window_seconds=3600,
+    )
     email = body.email.strip().lower()
     if "@" not in email or "." not in email.split("@", 1)[-1]:
         raise ProblemError(
@@ -135,12 +153,22 @@ async def register_user(
 @router.post("/login", response_model=SessionResponse)
 async def login_user(
     body: LoginRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> SessionResponse:
     """Sign in to an existing account and switch to that user's own history."""
     email = body.email.strip().lower()
+    ip = client_ip(request, settings)
+    for scope, subject, limit, window in (
+        ("login-ip", ip, settings.rate_limit_login_per_ip_15m, 900),
+        ("login-ip-email", f"{ip}|{email}", settings.rate_limit_login_per_ip_email_15m, 900),
+        ("login-email", email, settings.rate_limit_login_per_email_hour, 3600),
+    ):
+        await enforce_rate_limit(
+            db, settings, scope=scope, subject=subject, limit=limit, window_seconds=window
+        )
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if user is None or not verify_password(body.password, user.password_hash):
         raise ProblemError(
@@ -168,7 +196,8 @@ async def get_auth_me(
         is_anonymous=user.is_anonymous,
         locale=user.locale,
         retention_days=user.retention_days,
-        scan_count=scan_count,
+        # Guests see scans used, which deleting a scan does not give back.
+        scan_count=max(scan_count, user.guest_scans_used) if user.is_anonymous else scan_count,
         free_scan_limit=FREE_GUEST_SCAN_LIMIT,
     )
 
